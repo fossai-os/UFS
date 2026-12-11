@@ -188,6 +188,21 @@ impl WebDavBackend {
 }
 
 impl Backend for WebDavBackend {
+    fn upload_streams(&self) -> usize {
+        match self.cfg.flavor {
+            // the same per-connection limit as the REST API
+            WebDavFlavor::YandexWebDav => 16,
+            _ => 4,
+        }
+    }
+
+    fn pack_size_hint(&self) -> Option<usize> {
+        match self.cfg.flavor {
+            WebDavFlavor::YandexWebDav => Some(4 * 1024 * 1024),
+            _ => Some(16 * 1024 * 1024),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self.cfg.flavor {
             WebDavFlavor::Generic => "webdav",

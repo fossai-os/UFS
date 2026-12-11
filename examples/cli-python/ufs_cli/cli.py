@@ -141,6 +141,36 @@ def parse_storage(s: str) -> dict:
     return v
 
 
+def yandex_sign_in(b: Backend) -> dict:
+    """Signing in to Yandex Disk: the user confirms a code in any browser (this computer or a phone)."""
+    import webbrowser
+    c = b.call("oauth.start", provider="yandex")
+    print(t("ya_steps", c["verification_url"]), file=sys.stderr)
+    print(f"\n    {c['user_code']}\n", file=sys.stderr)
+    try:
+        webbrowser.open(c["verification_url"])
+    except Exception:
+        pass
+    deadline = time.time() + int(c.get("expires_in", 300))
+    while time.time() < deadline:
+        time.sleep(max(2, int(c.get("interval", 5))))
+        r = b.call("oauth.poll", provider="yandex", device_code=c["device_code"])
+        if r.get("status") == "done":
+            print(t("ya_done"), file=sys.stderr)
+            return r["storage"]
+    raise CliError(t("ya_expired"))
+
+
+def get_storage(b: Backend, spec: Optional[str]) -> dict:
+    """--storage value, `yandex` (sign in through the browser) or the step-by-step questions."""
+    if spec == "yandex":
+        return yandex_sign_in(b)
+    if spec:
+        return parse_storage(spec)
+    st = storage_wizard()
+    return yandex_sign_in(b) if st.get("type") == "yandex-signin" else st
+
+
 def storage_wizard() -> dict:
     """Asks step by step where the data should live."""
     print(t("wiz_title"), file=sys.stderr)
@@ -168,6 +198,8 @@ def storage_wizard() -> dict:
         token = getpass.getpass(t("wiz_pass")) if sys.stdin.isatty() else ask(t("wiz_pass"))
         return {"type": "git", "url": url, "provider": provider,
                 "auth": {"type": "password", "user": user or "git", "password": token}}
+    if kind == "8":
+        return {"type": "yandex-signin"}
     if kind == "7":
         url = ask(t("wiz_url"))
         user = ask(t("wiz_user"))
@@ -322,7 +354,7 @@ def cmd_status(b: Backend, a) -> None:
 
 
 def cmd_create(b: Backend, a) -> None:
-    st = parse_storage(a.storage) if a.storage else storage_wizard()
+    st = get_storage(b, a.storage)
     print(t("testing"), file=sys.stderr)
     test = b.call("storage.test", storage=st)
     if test.get("has_vault"):
@@ -344,7 +376,7 @@ def cmd_create(b: Backend, a) -> None:
 
 
 def cmd_open(b: Backend, a) -> None:
-    st = parse_storage(a.storage) if a.storage else storage_wizard()
+    st = get_storage(b, a.storage)
     if a.recovery_phrase:
         r = b.call("vault.open", storage=st, recovery_phrase=ask(t("ask_phrase")), device_name=a.device_name)
     else:
@@ -368,7 +400,7 @@ def cmd_unlock(b: Backend, a) -> None:
 
 def cmd_set_storage(b: Backend, a) -> None:
     v = resolve_vault(b, a.vault)
-    st = parse_storage(a.storage) if a.storage else storage_wizard()
+    st = get_storage(b, a.storage)
     b.call("vault.set_storage", vault=v["vault"], storage=st)
     print(t("storage_updated"))
 

@@ -148,6 +148,19 @@ pub trait Backend: Send + Sync {
     fn capacity(&self) -> Result<Capacity> {
         Ok(Capacity::default())
     }
+
+    /// How many objects may be uploaded at the same time. Clouds that throttle every connection
+    /// (Yandex Disk: ~1 Mbit/s per upload) are fast only with many parallel uploads. Backends
+    /// whose `apply` is a commit (git, SVN) must keep 1.
+    fn upload_streams(&self) -> usize {
+        1
+    }
+
+    /// Preferred pack size, if the provider needs something else than the default (small packs
+    /// keep many parallel uploads within a reasonable amount of memory).
+    fn pack_size_hint(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Checks that a backend path is relative and clean (defence against path traversal).

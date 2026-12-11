@@ -44,6 +44,27 @@ impl YandexDiskBackend {
         }
     }
 
+    /// Creates the vault folder itself (`app:/sub/dir`, `disk:/UFS`) once; `app:/` is created by
+    /// Yandex on first use.
+    fn ensure_root(&self) -> Result<()> {
+        if self.dirs.lock().unwrap().contains("") {
+            return Ok(());
+        }
+        let root = self.cfg.root.trim_end_matches('/');
+        if let Some((scheme, rest)) = root.split_once(":/") {
+            let mut cur = format!("{scheme}:");
+            for part in rest.split('/').filter(|p| !p.is_empty()) {
+                cur = format!("{cur}/{part}");
+                let r = self.api("PUT", &format!("{API}/resources?path={}", q(&cur)))?;
+                if !(r.status == 201 || r.status == 409) {
+                    return Err(r.error(&format!("create folder {cur}")));
+                }
+            }
+        }
+        self.dirs.lock().unwrap().insert(String::new());
+        Ok(())
+    }
+
     /// API call with OAuth; refreshes the token once on 401.
     fn api(&self, method: &str, url: &str) -> Result<Response> {
         for attempt in 0..2 {
@@ -177,10 +198,21 @@ impl Backend for YandexDiskBackend {
         Ok(out)
     }
 
+    // Yandex limits every upload connection to ~128 KB/s; the total grows with the number of
+    // parallel uploads (measured: 1 → 0.12 MB/s, 4 → 0.49, 8 → 0.96).
+    fn upload_streams(&self) -> usize {
+        16
+    }
+
+    fn pack_size_hint(&self) -> Option<usize> {
+        Some(4 * 1024 * 1024)
+    }
+
     fn apply(&self, changes: Vec<Change>) -> Result<()> {
         for c in &changes {
             check_path(c.path())?;
         }
+        self.ensure_root()?;
         for c in changes {
             match c {
                 Change::Put { path, data } => {

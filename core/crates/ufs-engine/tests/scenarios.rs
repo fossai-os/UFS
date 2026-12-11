@@ -659,3 +659,68 @@ fn answer_during_a_pass_is_carried_out_by_the_next_one() {
     let names: Vec<String> = fs::read_dir(&b.root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names.len(), 3, "{names:?}"); // x.txt, its copy, y.txt
 }
+
+/// Like a throttled cloud: every write takes 200 ms, but 8 may run at the same time.
+struct Throttled(MemoryBackend);
+
+impl Backend for Throttled {
+    fn kind(&self) -> &'static str {
+        "throttled"
+    }
+    fn describe(&self) -> String {
+        "throttled memory".into()
+    }
+    fn get(&self, path: &str) -> ufs_backends::Result<Option<Vec<u8>>> {
+        self.0.get(path)
+    }
+    fn list(&self, prefix: &str) -> ufs_backends::Result<Vec<ufs_backends::ObjectInfo>> {
+        self.0.list(prefix)
+    }
+    fn apply(&self, changes: Vec<ufs_backends::Change>) -> ufs_backends::Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        self.0.apply(changes)
+    }
+    fn upload_streams(&self) -> usize {
+        8
+    }
+    fn pack_size_hint(&self) -> Option<usize> {
+        Some(64 * 1024)
+    }
+}
+
+#[test]
+fn packs_are_uploaded_in_parallel_for_throttled_clouds() {
+    use std::time::{Duration, Instant};
+    let storage = MemoryBackend::new();
+    let base = base_dir("par");
+    let root = base.join("Desktop");
+    fs::create_dir_all(&root).unwrap();
+    let mut originals = Vec::new();
+    for i in 0..16 {
+        let data: Vec<u8> = (0..100_000).map(|_| rand::random::<u8>()).collect();
+        fs::write(root.join(format!("f{i}.bin")), &data).unwrap();
+        originals.push(data);
+    }
+    let (engine, _) = Engine::create(
+        Arc::new(Throttled(storage.clone())),
+        &base.join("data"),
+        CreateOptions { vault_name: "V".into(), password: "пароль".into(), device_name: "A".into(), kdf: KdfParams::TEST },
+        EngineOptions::default(),
+    )
+    .unwrap();
+    let fid = engine.add_folder("Рабочий стол", Some(KnownFolder::Desktop), &root, FolderSettings::default()).unwrap();
+    let t = Instant::now();
+    let rep = engine.sync_now().unwrap();
+    let took = t.elapsed();
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.uploaded_files, 16);
+    // 16 packs one after another would take 16 × 200 ms plus the journal; in parallel far less
+    assert!(took < Duration::from_millis(2000), "took {took:?}");
+
+    let b = join(&storage, "B");
+    connect(&b, fid);
+    sync(&b);
+    for (i, data) in originals.iter().enumerate() {
+        assert_eq!(&fs::read(b.root.join(format!("f{i}.bin"))).unwrap(), data, "f{i}.bin");
+    }
+}

@@ -150,7 +150,8 @@ pub struct SyncProgress {
 
 /// Shared between the pass (writer) and the API (reader, notification hook).
 pub struct ProgressCell {
-    state: std::sync::Mutex<(SyncProgress, u64, u64)>, // progress, processed bytes, bytes not sent yet
+    /// progress, processed bytes, bytes not in the storage yet (0 = pack being filled, n = upload n)
+    state: std::sync::Mutex<(SyncProgress, u64, std::collections::HashMap<u64, u64>)>,
     hook: std::sync::Mutex<Option<std::sync::Arc<dyn Fn(&SyncProgress) + Send + Sync>>>,
     last: std::sync::Mutex<std::time::Instant>,
 }
@@ -158,7 +159,7 @@ pub struct ProgressCell {
 impl Default for ProgressCell {
     fn default() -> Self {
         ProgressCell {
-            state: std::sync::Mutex::new((SyncProgress { phase: "idle".into(), ..Default::default() }, 0, 0)),
+            state: std::sync::Mutex::new((SyncProgress { phase: "idle".into(), ..Default::default() }, 0, Default::default())),
             hook: std::sync::Mutex::new(None),
             last: std::sync::Mutex::new(std::time::Instant::now()),
         }
@@ -174,11 +175,13 @@ impl ProgressCell {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).0.clone()
     }
 
-    fn update(&self, force: bool, f: impl FnOnce(&mut (SyncProgress, u64, u64))) {
+    #[allow(clippy::type_complexity)]
+    fn update(&self, force: bool, f: impl FnOnce(&mut (SyncProgress, u64, std::collections::HashMap<u64, u64>))) {
         let snapshot = {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             f(&mut st);
-            st.0.bytes_done = st.1.saturating_sub(st.2).min(st.0.bytes_total.max(st.1));
+            let unsent: u64 = st.2.values().sum();
+            st.0.bytes_done = st.1.saturating_sub(unsent);
             st.0.clone()
         };
         {
@@ -196,7 +199,7 @@ impl ProgressCell {
 
     /// Starts a phase with known totals.
     pub fn phase(&self, phase: &str, files_total: u64, bytes_total: u64) {
-        self.update(true, |st| *st = (SyncProgress { phase: phase.into(), files_total, bytes_total, ..Default::default() }, 0, 0));
+        self.update(true, |st| *st = (SyncProgress { phase: phase.into(), files_total, bytes_total, ..Default::default() }, 0, Default::default()));
     }
 
     pub fn current(&self, path: &str) {
@@ -208,9 +211,16 @@ impl ProgressCell {
         self.update(false, |st| st.1 += n);
     }
 
-    /// How many of the processed bytes are not in the storage yet (queued or being sent).
-    pub fn unsent(&self, n: u64) {
-        self.update(false, |st| st.2 = n);
+    /// How many of the processed bytes are not in the storage yet: part 0 is the pack being
+    /// filled, other parts are packs being uploaded (0 bytes removes the part).
+    pub fn unsent(&self, part: u64, n: u64) {
+        self.update(false, |st| {
+            if n == 0 {
+                st.2.remove(&part);
+            } else {
+                st.2.insert(part, n);
+            }
+        });
     }
 
     pub fn file_done(&self) {
@@ -218,7 +228,7 @@ impl ProgressCell {
     }
 
     pub fn idle(&self) {
-        self.update(true, |st| *st = (SyncProgress { phase: "idle".into(), ..Default::default() }, 0, 0));
+        self.update(true, |st| *st = (SyncProgress { phase: "idle".into(), ..Default::default() }, 0, Default::default()));
     }
 }
 

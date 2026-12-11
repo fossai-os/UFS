@@ -103,7 +103,7 @@ impl Side {
 }
 
 /// Publish what is ready at least this often while a big folder is being uploaded, so an
-/// interrupted upload continues where it stopped.
+/// interrupted upload continues where it stopped (packs per upload stream).
 const PUBLISH_EVERY_PACKS: usize = 4;
 const PUBLISH_EVERY: Duration = Duration::from_secs(120);
 
@@ -931,7 +931,9 @@ impl Inner {
                 continue;
             }
             // Publish what is ready from time to time: an interrupted upload then goes on from here.
-            if up.packs.len() >= PUBLISH_EVERY_PACKS || (!up.packs.is_empty() && last_publish.elapsed() >= PUBLISH_EVERY) {
+            // (publishing waits for the running uploads: with parallel uploads publish less often)
+            let unpublished = up.unpublished_packs();
+            if unpublished >= PUBLISH_EVERY_PACKS * up.streams() || (unpublished > 0 && last_publish.elapsed() >= PUBLISH_EVERY) {
                 self.publish(up, pend, rep)?;
                 *last_publish = Instant::now();
             }

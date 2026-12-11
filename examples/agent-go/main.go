@@ -49,7 +49,8 @@ Controlling the running agent:
   ufs-agent call CMD [JSON-ARGS]           any command of docs/api.md
 
 Global: --data-dir DIR (or UFS_DATA_DIR). Passwords: typed hidden, or from UFS_PASSWORD.
---storage accepts JSON, @file.json (JSON in a file) or local:PATH (a folder, USB stick, NAS share).
+--storage accepts JSON, @file.json (JSON in a file), local:PATH (a folder, USB stick, NAS share) or
+yandex (Yandex Disk: sign in by confirming a code in any browser).
 Storage JSON examples: {"type":"local","path":"/mnt/nas/ufs"}
   {"type":"webdav","url":"https://cloud.example.com/remote.php/dav/files/me/UFS","user":"me","password":"…","flavor":"nextcloud"}
 `
@@ -141,7 +142,12 @@ func run(argv []string) error {
 		name := fs.String("name", "", "storage name (create)")
 		phrase := fs.Bool("recovery-phrase", false, "use the 24-word recovery phrase instead of the password (open)")
 		_ = fs.Parse(args)
-		st, err := parseStorage(*storage)
+		var st any
+		if *storage == "yandex" {
+			st, err = yandexSignIn(r)
+		} else {
+			st, err = parseStorage(*storage)
+		}
 		if err != nil {
 			return err
 		}
@@ -314,6 +320,46 @@ func serveAgent(dataDir, listen, device string, stop <-chan os.Signal, log func(
 	return nil
 }
 
+// yandexSignIn signs in to Yandex Disk: the user confirms a code in any browser.
+func yandexSignIn(r *remote) (any, error) {
+	raw, err := r.Call("oauth.start", map[string]any{"provider": "yandex"})
+	if err != nil {
+		return nil, err
+	}
+	var c struct {
+		DeviceCode      string `json:"device_code"`
+		UserCode        string `json:"user_code"`
+		VerificationURL string `json:"verification_url"`
+		Interval        int    `json:"interval"`
+		ExpiresIn       int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "Signing in to Yandex Disk: open %s (on any computer or phone), sign in,\nenter this code and press \"Allow\". UFS gets access only to its own folder \"Apps/UFS\".\n\n    %s\n\n", c.VerificationURL, c.UserCode)
+	interval := time.Duration(max(c.Interval, 2)) * time.Second
+	deadline := time.Now().Add(time.Duration(c.ExpiresIn) * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(interval)
+		res, err := r.Call("oauth.poll", map[string]any{"provider": "yandex", "device_code": c.DeviceCode})
+		if err != nil {
+			return nil, err
+		}
+		var p struct {
+			Status  string         `json:"status"`
+			Storage map[string]any `json:"storage"`
+		}
+		if err := json.Unmarshal(res, &p); err != nil {
+			return nil, err
+		}
+		if p.Status == "done" {
+			fmt.Fprintln(os.Stderr, "Signed in.")
+			return p.Storage, nil
+		}
+	}
+	return nil, errors.New("the sign-in code has expired; run the command again")
+}
+
 // parseStorage accepts JSON, @file.json or local:PATH.
 func parseStorage(s string) (any, error) {
 	switch {
@@ -369,14 +415,14 @@ func status(r *remote) error {
 		return err
 	}
 	var vs []struct {
-		Vault         string `json:"vault"`
-		Name          string `json:"name"`
-		Kind          string `json:"kind"`
-		Open          bool   `json:"open"`
-		Folders       int    `json:"folders"`
-		OpenQuestions int    `json:"open_questions"`
-		Syncing       bool   `json:"syncing"`
-		LastSyncMs    int64  `json:"last_sync_ms"`
+		Vault         string                    `json:"vault"`
+		Name          string                    `json:"name"`
+		Kind          string                    `json:"kind"`
+		Open          bool                      `json:"open"`
+		Folders       int                       `json:"folders"`
+		OpenQuestions int                       `json:"open_questions"`
+		Syncing       bool                      `json:"syncing"`
+		LastSyncMs    int64                     `json:"last_sync_ms"`
 		LastError     *struct{ Message string } `json:"last_error"`
 		OpenError     *struct{ Message string } `json:"open_error"`
 	}

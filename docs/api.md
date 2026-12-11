@@ -85,6 +85,8 @@ ufs_shutdown(h);
 | `settings.set` | любые поля настроек | новые настройки |
 | `known_folders.list` | — | `[{known, name, path}]`: рабочий стол, документы, загрузки, изображения, музыка, видео |
 | `storage.test` | `{storage}` | `{kind, location, has_vault, capacity}`: проверка доступа до создания |
+| `oauth.start` | `{provider: "yandex"}` | `{device_code, user_code, verification_url, interval, expires_in}`: вход через браузер. Покажите пользователю `user_code` и откройте `verification_url`; пользователь вводит код и нажимает «Принять» (на любом устройстве) |
+| `oauth.poll` | `{provider, device_code}` | `{status: "pending"}` или `{status: "done", storage}`: спрашивайте раз в `interval` секунд, пока не `done`; `storage` — готовое описание хранилища для `vault.create` / `vault.open` / `vault.set_storage`. Код живёт `expires_in` секунд |
 
 Настройки: `lang`, `device_name`, `poll_fast_s` (10), `poll_normal_s` (30), `poll_slow_s` (300),
 `fast_window_s` (300), `slow_after_s` (3600), `rescan_s` (600), `debounce_ms` (2000), `paused`.

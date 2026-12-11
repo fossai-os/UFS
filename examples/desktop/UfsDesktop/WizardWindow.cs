@@ -21,9 +21,9 @@ public sealed class WizardWindow : Window
             Loc.T("Адрес — то, что вы открываете в браузере, например https://cloud.example.com.\nПароль лучше создать отдельный: в Nextcloud откройте «Настройки → Безопасность → Пароли приложений», введите имя «UFS» и нажмите «Создать новый пароль приложения».",
                   "The address is what you open in the browser, e.g. https://cloud.example.com.\nCreate a separate password: in Nextcloud open Settings → Security → App passwords, type \"UFS\" and press \"Create new app password\"."),
             new[] { "server", "user", "password", "folder" }),
-        new("yandex", Loc.T("Яндекс.Диск", "Yandex Disk"), Loc.T("через WebDAV, нужен пароль приложения", "via WebDAV, needs an app password"),
-            Loc.T("1. Откройте id.yandex.ru → «Безопасность» → «Пароли приложений».\n2. Выберите «Файлы (WebDAV)», назовите его «UFS» и нажмите «Создать».\n3. Скопируйте пароль сюда. Логин — ваш логин Яндекса (без @yandex.ru).\nВнимание: Яндекс ограничивает скорость WebDAV для бесплатных аккаунтов.",
-                  "1. Open id.yandex.ru → Security → App passwords.\n2. Choose \"Files (WebDAV)\", name it \"UFS\" and press Create.\n3. Paste the password here. The login is your Yandex login.\nNote: Yandex limits WebDAV speed on free accounts."),
+        new("yandex", Loc.T("Яндекс.Диск", "Yandex Disk"), Loc.T("вход через браузер, без паролей", "sign in through the browser, no passwords"),
+            Loc.T("1. Откройте id.yandex.ru → «Безопасность» → «Пароли приложений».\n2. Выберите «Файлы (WebDAV)», назовите его «UFS» и нажмите «Создать».\n3. Скопируйте пароль сюда. Логин — ваш логин Яндекса (без @yandex.ru).\nВнимание: Яндекс ограничивает скорость каждого соединения, через WebDAV UFS работает медленнее, чем со входом через браузер.",
+                  "1. Open id.yandex.ru → Security → App passwords.\n2. Choose \"Files (WebDAV)\", name it \"UFS\" and press Create.\n3. Paste the password here. The login is your Yandex login.\nNote: Yandex limits every connection; over WebDAV UFS is slower than with the browser sign-in."),
             new[] { "user", "password", "folder" }),
         new("mailru", Loc.T("Облако Mail.ru", "Mail.ru Cloud"), Loc.T("через WebDAV, нужен пароль приложения", "via WebDAV, needs an app password"),
             Loc.T("1. Откройте настройки почты Mail.ru → «Безопасность» → «Пароли для внешних приложений».\n2. Нажмите «Добавить», назовите «UFS», в доступе выберите «Облако» (WebDAV).\n3. Логин — ваш адрес почты целиком.",
@@ -202,8 +202,8 @@ public sealed class WizardWindow : Window
             list.Children.Add(r);
         }
         if (_kind == null) radios[0].Item1.IsChecked = true;
-        list.Children.Add(Dialogs.Text(Loc.T("Google Drive и Яндекс.Диск без пароля приложения (вход через браузер) появятся в следующей версии.",
-            "Google Drive and Yandex Disk with browser sign-in come in the next version."), true));
+        list.Children.Add(Dialogs.Text(Loc.T("Google Drive со входом через браузер появится в следующей версии.",
+            "Google Drive with browser sign-in comes in the next version."), true));
         Show(Loc.T("Где хранить?", "Where to store?"),
             Loc.T("Выберите облако или сервер. Данные будут лежать там в зашифрованном виде: прочитать их без вашего пароля нельзя.",
                   "Choose a cloud or server. Data is stored there encrypted and cannot be read without your password."),
@@ -231,10 +231,31 @@ public sealed class WizardWindow : Window
 
     private string F(string key) => _fields.TryGetValue(key, out var b) ? (b.Text ?? "").Trim() : "";
 
+    private bool _yandexBrowser = true;
+
     private void StepConnection()
     {
         var k = _kind!;
+        var outer = new StackPanel { Spacing = 6 };
+        RadioButton? viaBrowser = null;
+        if (k.Id == "yandex")
+        {
+            viaBrowser = Choice("ya", Loc.T("Войти через браузер (рекомендуется)", "Sign in through the browser (recommended)"),
+                Loc.T("Откроется страница Яндекса, вы подтвердите вход. UFS получит доступ только к своей папке «Приложения/UFS» на Диске. Быстро: файлы отправляются в много потоков.",
+                      "A Yandex page opens and you confirm the sign-in. UFS gets access only to its own folder \"Apps/UFS\" on the Disk. Fast: files are sent over many connections."),
+                _yandexBrowser, "ya-browser");
+            var viaPassword = Choice("ya", Loc.T("Пароль приложения (WebDAV)", "App password (WebDAV)"),
+                Loc.T("Если вход через браузер недоступен. Работает медленнее.", "If the browser sign-in is not possible. Slower."), !_yandexBrowser, "ya-webdav");
+            outer.Children.Add(viaBrowser);
+            outer.Children.Add(viaPassword);
+        }
         var p = new StackPanel();
+        outer.Children.Add(p);
+        if (viaBrowser != null)
+        {
+            p.IsVisible = viaBrowser.IsChecked != true;
+            viaBrowser.IsCheckedChanged += (_, _) => p.IsVisible = viaBrowser.IsChecked != true;
+        }
         p.Children.Add(new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(25, 37, 99, 235)),
@@ -279,7 +300,110 @@ public sealed class WizardWindow : Window
         }
         Show(k.Title, Loc.T("Введите данные для подключения. Пароль от облака сохраняется только на этом компьютере в зашифрованном виде.",
                 "Enter the connection details. The cloud password is kept only on this computer, encrypted."),
-            p, TestConnection, StepKind, Loc.T("Проверить и продолжить", "Check and continue"));
+            outer, () =>
+            {
+                _yandexBrowser = viaBrowser?.IsChecked == true;
+                if (_yandexBrowser) return StepYandexSignIn();
+                return TestConnection();
+            }, StepKind, Loc.T("Проверить и продолжить", "Check and continue"));
+    }
+
+    // ---- 3a. Yandex: signing in through the browser ----------------------------------------------
+
+    private CancellationTokenSource? _signIn;
+
+    private async Task StepYandexSignIn()
+    {
+        _signIn?.Cancel();
+        var cts = _signIn = new CancellationTokenSource();
+        var c = (await Host.Client.CallAsync("oauth.start", new JsonObject { ["provider"] = "yandex" }))!;
+        var code = (string)c["user_code"]!;
+        var url = (string)c["verification_url"]!;
+        var interval = Math.Max(2, (int?)c["interval"] ?? 5);
+        var expires = DateTime.UtcNow.AddSeconds((int?)c["expires_in"] ?? 300);
+        var status = Dialogs.Text(Loc.T("Ждём подтверждения на странице Яндекса…", "Waiting for the confirmation on the Yandex page…"), true);
+        var open = new Button { Content = Loc.T("Открыть страницу Яндекса", "Open the Yandex page"), Classes = { "accent" } };
+        AutomationProperties.SetAutomationId(open, "ya-open");
+        void OpenPage()
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch { /* the address is shown below */ }
+        }
+        open.Click += (_, _) => OpenPage();
+        var codeBox = new SelectableTextBlock { Text = code, FontSize = 34, FontWeight = FontWeight.Bold, LetterSpacing = 4, Margin = new Thickness(0, 4) };
+        AutomationProperties.SetAutomationId(codeBox, "ya-code");
+        var p = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                Dialogs.Text(Loc.T($"1. Откройте страницу {url} (кнопка ниже откроет её в браузере).\n2. Если нужно, войдите в свой аккаунт Яндекса.\n3. Введите код и нажмите «Принять».",
+                                   $"1. Open {url} (the button below opens it in the browser).\n2. Sign in to your Yandex account if asked.\n3. Enter the code and press \"Allow\"."), true),
+                codeBox,
+                open,
+                status,
+            },
+        };
+        Show(Loc.T("Вход в Яндекс.Диск", "Signing in to Yandex Disk"), null, p,
+            () => PollYandex(cts.Token, c, status, once: true),
+            () => { cts.Cancel(); StepConnection(); }, Loc.T("Я подтвердил", "I have confirmed"));
+        OpenPage();
+        // keep asking in the background (the wizard buttons stay usable) until confirmed,
+        // cancelled or expired
+        _ = WaitForYandex(cts, c, status, interval, expires);
+    }
+
+    private async Task WaitForYandex(CancellationTokenSource cts, JsonNode start, TextBlock status, int interval, DateTime expires)
+    {
+        try
+        {
+            while (!cts.IsCancellationRequested && DateTime.UtcNow < expires)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(interval), cts.Token);
+                if (await PollYandex(cts.Token, start, status, once: false)) return;
+            }
+            if (!cts.IsCancellationRequested)
+                status.Text = Loc.T("Время на ввод кода вышло. Нажмите «Назад» и начните вход заново.", "The code has expired. Press Back and sign in again.");
+        }
+        catch (TaskCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            status.Text = ex.Message;
+        }
+    }
+
+    private bool _polling;
+
+    /// Asks UFS whether the sign-in is confirmed; when it is, continues with the storage check.
+    private async Task<bool> PollYandex(CancellationToken ct, JsonNode start, TextBlock status, bool once)
+    {
+        if (_polling || ct.IsCancellationRequested) return false;
+        _polling = true;
+        try
+        {
+            var r = (await Host.Client.CallAsync("oauth.poll", new JsonObject { ["provider"] = "yandex", ["device_code"] = (string)start["device_code"]! }))!;
+            if ((string?)r["status"] != "done")
+            {
+                if (once) status.Text = Loc.T("Яндекс ещё не получил подтверждение. Введите код на странице и нажмите «Принять».", "Yandex has not received the confirmation yet. Enter the code on the page and press \"Allow\".");
+                return false;
+            }
+            _signIn?.Cancel();
+            _storage = r["storage"]!.AsObject();
+            status.Text = Loc.T("Вход выполнен. Проверяю доступ…", "Signed in. Checking access…");
+            await CheckStorage();
+            return true;
+        }
+        catch (Exception ex) when (!once)
+        {
+            status.Text = ex is UfsException u ? Errors.Explain(u) : ex.Message;
+            return false;
+        }
+        finally
+        {
+            _polling = false;
+        }
     }
 
     private JsonObject BuildStorage()
@@ -328,6 +452,13 @@ public sealed class WizardWindow : Window
     private async Task TestConnection()
     {
         _storage = BuildStorage();
+        await CheckStorage();
+    }
+
+    /// Checks `_storage` and goes on: replace access data, create, or connect.
+    private async Task CheckStorage()
+    {
+        if (_storage == null) return;
         var r = (await Host.Client.CallAsync("storage.test", new JsonObject { ["storage"] = _storage.DeepClone() }))!;
         var has = (bool?)r["has_vault"] ?? false;
         if (_updateVault != null)

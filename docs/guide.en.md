@@ -86,7 +86,7 @@ does not stop synchronization — to quit completely, use the icon menu.
 |---|---|---|---|
 | Folder, USB stick, NAS | — | home, an office with a shared drive | all computers must see that folder |
 | Nextcloud / ownCloud | your server or a provider | people who already have Nextcloud | — |
-| Yandex Disk | 5–10 GB | most people in Russia | Yandex limits WebDAV speed on free accounts |
+| Yandex Disk | 5–10 GB | most people in Russia | sign in through the browser, no passwords |
 | Mail.ru Cloud | 8 GB | — | support is experimental |
 | GitHub | repository up to 1 GB, then UFS switches to Releases by itself | documents, code, small folders | — |
 | GitLab | recommended up to 5 GB (hard limit 10 GB) | the same; self-hosted GitLab works too | — |
@@ -136,12 +136,24 @@ UFS builds the full WebDAV address itself (`…/remote.php/dav/files/LOGIN/UFS`)
 
 ### Yandex Disk
 
-1. Open [id.yandex.ru](https://id.yandex.ru) → **Security → App passwords**.
-2. Choose **Files (WebDAV)**, name it "UFS" and press **Create**.
-3. Paste the password into UFS. The login is your Yandex login (without `@yandex.ru`).
+**Sign in through the browser (recommended):**
 
-Yandex limits WebDAV speed on free accounts, so the first upload of a large folder can take a
-while. Browser sign-in without an app password comes in the next version.
+1. Choose "Yandex Disk" → "Sign in through the browser".
+2. UFS shows a code and opens the Yandex page. Sign in, enter the code and press **Allow** (a phone
+   works too).
+3. The wizard goes on by itself.
+
+UFS gets access **only to its own folder** "Apps/UFS - Unattended File Sync" on the Disk; your other
+files are not visible to it. UFS never sees or keeps your Yandex password — only the access key
+Yandex issues, encrypted with the system's means.
+
+**App password (WebDAV)** — if the browser sign-in is not possible:
+[id.yandex.ru](https://id.yandex.ru) → Security → App passwords → Files (WebDAV), name "UFS",
+Create; the login is your Yandex login without `@yandex.ru`.
+
+> **Speed.** Yandex limits every connection to about 1 Mbit/s (≈ 0.12 MB/s). UFS sends files over
+> 16 connections at once, so uploads run at the speed of your internet connection instead: in a
+> test 40 MB went up in 14 seconds.
 
 ### Mail.ru Cloud
 

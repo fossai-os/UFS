@@ -7,15 +7,17 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
-use ufs_backends::{Backend, Change};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex};
+use ufs_backends::{Backend, BackendError, Change};
 use ufs_crypto::Keys;
 use ufs_format::ChunkId;
 use ufs_format::chunk::{chunks, decode_chunk, encode_chunk, worth_compressing};
 use ufs_format::journal::ChunkRef;
 use ufs_format::pack::{PackEntry, PackId, PackWriter};
 
-/// Collects new chunks into packs and uploads full packs immediately.
+/// Collects new chunks into packs and uploads full packs right away — on several threads for
+/// providers that throttle every connection (see [`Backend::upload_streams`]).
 pub struct Uploader {
     keys: Keys,
     backend: Arc<dyn Backend>,
@@ -29,6 +31,12 @@ pub struct Uploader {
     progress: Arc<ProgressCell>,
     /// File bytes in the pack being filled (not in the storage yet).
     writer_raw: u64,
+    streams: usize,
+    pool: Option<Pool>,
+    /// Number of the last pack handed to an upload (progress part).
+    seq: u64,
+    /// First failed parallel upload, reported by `flush`.
+    failed: Option<EngineError>,
 }
 
 /// Content description of a file.
@@ -38,37 +46,134 @@ pub struct FileContent {
     pub size: u64,
 }
 
+struct Job {
+    part: u64,
+    raw: u64,
+    id: PackId,
+    bytes: Vec<u8>,
+    entries: Vec<PackEntry>,
+}
+
+type Done = (PackId, Vec<PackEntry>, std::result::Result<(), BackendError>);
+
+/// Upload threads of one pass.
+struct Pool {
+    tx: Option<SyncSender<Job>>,
+    done: Receiver<Done>,
+    in_flight: usize,
+}
+
+impl Pool {
+    fn new(streams: usize, backend: Arc<dyn Backend>, progress: Arc<ProgressCell>) -> Pool {
+        // rendezvous channel: at most `streams` packs are in memory besides the one being filled
+        let (tx, rx) = sync_channel::<Job>(0);
+        let rx = Arc::new(Mutex::new(rx));
+        let (dtx, done) = channel::<Done>();
+        for _ in 0..streams {
+            let (rx, dtx, backend, progress) = (rx.clone(), dtx.clone(), backend.clone(), progress.clone());
+            std::thread::Builder::new()
+                .name("ufs-upload".into())
+                .spawn(move || {
+                    loop {
+                        let job = match rx.lock().unwrap_or_else(|p| p.into_inner()).recv() {
+                            Ok(j) => j,
+                            Err(_) => return, // the pass is over
+                        };
+                        let r = put_pack(backend.as_ref(), &progress, job.part, job.raw, job.id, job.bytes);
+                        if dtx.send((job.id, job.entries, r)).is_err() {
+                            return;
+                        }
+                    }
+                })
+                .expect("upload thread");
+        }
+        Pool { tx: Some(tx), done, in_flight: 0 }
+    }
+}
+
+/// Uploads one pack; meanwhile the progress moves with the bytes on the wire.
+fn put_pack(backend: &dyn Backend, progress: &Arc<ProgressCell>, part: u64, raw: u64, id: PackId, bytes: Vec<u8>) -> std::result::Result<(), BackendError> {
+    progress.unsent(part, raw);
+    let p = progress.clone();
+    let r = ufs_backends::http::with_send_progress(
+        move |sent, total| p.unsent(part, raw - raw * sent / total.max(1)),
+        || backend.apply(vec![Change::Put { path: id.storage_path(), data: bytes }]),
+    );
+    progress.unsent(part, 0);
+    r
+}
+
 impl Uploader {
     pub fn new(keys: Keys, backend: Arc<dyn Backend>, target: usize, progress: Arc<ProgressCell>) -> Self {
-        Uploader { keys, backend, target, writer: None, fresh: HashMap::new(), packs: vec![], uploaded_bytes: 0, progress, writer_raw: 0 }
+        let streams = backend.upload_streams().max(1);
+        let target = backend.pack_size_hint().unwrap_or(target);
+        Uploader {
+            keys,
+            backend,
+            target,
+            writer: None,
+            fresh: HashMap::new(),
+            packs: vec![],
+            uploaded_bytes: 0,
+            progress,
+            writer_raw: 0,
+            streams,
+            pool: None,
+            seq: 0,
+            failed: None,
+        }
     }
 
     fn upload_current(&mut self) -> Result<()> {
-        if let Some(w) = self.writer.take() {
-            if w.is_empty() {
-                return Ok(());
-            }
-            let (id, bytes, entries) = w.finish(&self.keys);
-            self.uploaded_bytes += bytes.len() as u64;
-            // While the pack is being sent, the progress moves with the bytes on the wire.
-            let raw = self.writer_raw;
-            let p = self.progress.clone();
-            let backend = self.backend.clone();
-            let r = ufs_backends::http::with_send_progress(
-                move |sent, total| p.unsent(raw - raw * sent / total.max(1)),
-                || backend.apply(vec![Change::Put { path: id.storage_path(), data: bytes }]),
-            );
-            if let Err(e) = r {
-                // put back what was in the pack: the next pass reads these files again
-                self.writer_raw = 0;
-                self.progress.unsent(0);
-                return Err(e.into());
-            }
-            self.writer_raw = 0;
-            self.progress.unsent(0);
-            self.packs.push((id, entries));
+        let Some(w) = self.writer.take() else { return Ok(()) };
+        if w.is_empty() {
+            return Ok(());
         }
+        let (id, bytes, entries) = w.finish(&self.keys);
+        self.uploaded_bytes += bytes.len() as u64;
+        self.seq += 1;
+        let (part, raw) = (self.seq, std::mem::take(&mut self.writer_raw));
+        self.progress.unsent(0, 0);
+        if self.streams == 1 {
+            put_pack(self.backend.as_ref(), &self.progress, part, raw, id, bytes)?;
+            self.packs.push((id, entries));
+            return Ok(());
+        }
+        let (streams, backend, progress) = (self.streams, self.backend.clone(), self.progress.clone());
+        let pool = self.pool.get_or_insert_with(|| Pool::new(streams, backend, progress));
+        // the pack waits here (not in memory twice) until a thread is free
+        pool.tx.as_ref().expect("pool open").send(Job { part, raw, id, bytes, entries }).map_err(|_| EngineError::Other("upload threads stopped".into()))?;
+        pool.in_flight += 1;
+        self.collect(false);
         Ok(())
+    }
+
+    /// Takes finished uploads (all of them with `wait`).
+    fn collect(&mut self, wait: bool) {
+        let Some(pool) = self.pool.as_mut() else { return };
+        while pool.in_flight > 0 {
+            let r = if wait { pool.done.recv().ok() } else { pool.done.try_recv().ok() };
+            let Some((id, entries, r)) = r else { break };
+            pool.in_flight -= 1;
+            match r {
+                Ok(()) => self.packs.push((id, entries)),
+                Err(e) => {
+                    if self.failed.is_none() {
+                        self.failed = Some(e.into());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Packs uploaded or being uploaded and not published yet.
+    pub fn unpublished_packs(&self) -> usize {
+        self.packs.len() + self.pool.as_ref().map_or(0, |p| p.in_flight)
+    }
+
+    /// Parallel uploads of this storage.
+    pub fn streams(&self) -> usize {
+        self.streams
     }
 
     /// Chunks added during this pass that are already announced in a published segment.
@@ -76,9 +181,15 @@ impl Uploader {
         self.fresh.clear();
     }
 
-    /// Uploads the partially filled pack, if any.
+    /// Uploads the partially filled pack, if any, and waits for all uploads of this pass.
     pub fn flush(&mut self) -> Result<()> {
-        self.upload_current()
+        let r = self.upload_current();
+        self.collect(true);
+        r?;
+        match self.failed.take() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// Reads a file, uploads chunks the storage does not have yet, returns its content description.
@@ -106,7 +217,7 @@ impl Uploader {
             self.writer.get_or_insert_with(|| PackWriter::new(self.target)).add(&enc);
             self.fresh.insert(id, ());
             self.writer_raw += chunk.len() as u64;
-            self.progress.unsent(self.writer_raw);
+            self.progress.unsent(0, self.writer_raw);
             self.progress.processed(chunk.len() as u64);
         }
         Ok(FileContent { hash: hasher.finalize().to_hex().to_string(), chunks: refs, size })
@@ -155,4 +266,13 @@ pub fn assemble(keys: &Keys, backend: &dyn Backend, db: &Db, chunks: &[ChunkRef]
         return Err(EngineError::Damaged(format!("downloaded content hash mismatch ({got} != {expected_hash})")));
     }
     Ok(written)
+}
+
+impl Drop for Uploader {
+    fn drop(&mut self) {
+        // closing the channel lets the upload threads finish their current pack and exit
+        if let Some(p) = self.pool.as_mut() {
+            p.tx = None;
+        }
+    }
 }

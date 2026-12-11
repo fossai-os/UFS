@@ -318,6 +318,17 @@ struct OpenArgs {
 }
 
 #[derive(Deserialize)]
+struct OAuthStartArgs {
+    provider: String,
+}
+
+#[derive(Deserialize)]
+struct OAuthPollArgs {
+    provider: String,
+    device_code: String,
+}
+
+#[derive(Deserialize)]
 struct SetStorageArgs {
     vault: VaultId,
     storage: StorageSpec,
@@ -574,6 +585,45 @@ impl Service {
                     "has_vault": has_vault,
                     "capacity": cap.map(capacity_json),
                 }))
+            }
+            "oauth.start" => {
+                let o: OAuthStartArgs = args(a)?;
+                match o.provider.as_str() {
+                    "yandex" => {
+                        let device_id = format!("ufs-{}", hex::encode(ufs_crypto::random_bytes::<8>()));
+                        let name = self.shared.lock().settings.device_name.clone();
+                        let c = ufs_backends::oauth::yandex_device_start(&device_id, &name)?;
+                        Ok(json!({
+                            "provider": "yandex",
+                            "device_code": c.device_code,
+                            "user_code": c.user_code,
+                            "verification_url": c.verification_url,
+                            "interval": c.interval,
+                            "expires_in": c.expires_in,
+                        }))
+                    }
+                    p => Err(ApiError::bad_request(format!("signing in through the browser is not available for {p:?}"))),
+                }
+            }
+            "oauth.poll" => {
+                let o: OAuthPollArgs = args(a)?;
+                if o.provider != "yandex" {
+                    return Err(ApiError::bad_request(format!("signing in through the browser is not available for {:?}", o.provider)));
+                }
+                use ufs_backends::oauth::{DevicePoll, YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, yandex_device_poll};
+                Ok(match yandex_device_poll(&o.device_code)? {
+                    DevicePoll::Pending => json!({ "status": "pending" }),
+                    DevicePoll::Done { access_token, refresh_token } => json!({
+                        "status": "done",
+                        "storage": {
+                            "type": "yandex",
+                            "access_token": access_token,
+                            "refresh_token": refresh_token,
+                            "client_id": YANDEX_CLIENT_ID,
+                            "client_secret": YANDEX_CLIENT_SECRET,
+                        },
+                    }),
+                })
             }
             "vault.create" => self.vault_create(args(a)?),
             "vault.open" => self.vault_open(args(a)?),
