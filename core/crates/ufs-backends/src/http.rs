@@ -4,7 +4,7 @@ use crate::{BackendError, Result};
 use std::io::Read;
 use std::time::Duration;
 
-pub const USER_AGENT: &str = concat!("UFS/", env!("CARGO_PKG_VERSION"), " (+https://github.com/anomal3/UFS)");
+pub const USER_AGENT: &str = concat!("UFS/", env!("CARGO_PKG_VERSION"), " (+https://github.com/fossai-os/UFS)");
 
 #[derive(Debug, Clone)]
 pub struct Response {

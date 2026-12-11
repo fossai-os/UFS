@@ -15,7 +15,8 @@
         <TextBlock Classes="hint" Text="{Binding StatusText}" />
       </StackPanel>
       <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <Button Name="QuestionsButton" Click="OnQuestions" IsVisible="False" Background="#F59E0B" Foreground="White">
+        <Button Name="QuestionsButton" Click="OnQuestions" IsVisible="False" Background="#F59E0B" Foreground="White"
+                AutomationProperties.Name="{l:T Ru='Вопросы, ждущие ответа', En='Questions waiting for an answer'}">
           <TextBlock>
             <Run Text="{l:T Ru='Вопросы: ', En='Questions: '}" /><Run Text="{Binding OpenQuestions}" />
           </TextBlock>

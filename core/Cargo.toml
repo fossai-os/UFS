@@ -16,7 +16,7 @@ edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 authors = ["Roman <anomal3@yandex.ru>"]
-repository = "https://github.com/anomal3/UFS"
+repository = "https://github.com/fossai-os/UFS"
 
 [workspace.dependencies]
 ufs-crypto = { path = "crates/ufs-crypto" }

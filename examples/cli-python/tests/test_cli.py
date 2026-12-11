@@ -139,7 +139,7 @@ class CliTest(unittest.TestCase):
             (tmp / "agent.json").write_text(json.dumps(info), encoding="utf-8")
             code, out, err = run("--data-dir", str(tmp), "status")
             self.assertEqual(code, 0, err)
-            self.assertIn("ufs-agent 0.1.0", out)
+            self.assertIn("ufs-agent service 0.1.0", out)
             self.assertIn("Office", out)
             self.assertIn("abcdef01", out)
             self.assertTrue(any(c["cmd"] == "vault.list" for c in FakeAgent.calls))

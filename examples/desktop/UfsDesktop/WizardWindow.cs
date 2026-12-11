@@ -419,12 +419,50 @@ public sealed class WizardWindow : Window
 
     // ---- 6. Folders ----------------------------------------------------------------------------
 
+    /// <summary>"User files": one checkbox for all standard folders (desktop, documents, downloads…).</summary>
+    private static CheckBox UserFilesCheckBox(List<(CheckBox box, string? known, string? path)> checks)
+    {
+        var all = new CheckBox
+        {
+            Content = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock { Text = Loc.T("Файлы пользователя", "User files"), FontWeight = FontWeight.SemiBold },
+                    new TextBlock { Text = Loc.T("все стандартные папки сразу: рабочий стол, документы, загрузки, изображения, музыка, видео",
+                        "all standard folders at once: desktop, documents, downloads, pictures, music, videos"), Opacity = 0.7, TextWrapping = TextWrapping.Wrap },
+                },
+            },
+            Margin = new Thickness(0, 0, 0, 4),
+        };
+        AutomationProperties.SetAutomationId(all, "user-files");
+        AutomationProperties.SetName(all, Loc.T("Файлы пользователя", "User files"));
+        all.Click += (_, _) =>
+        {
+            // Partly or nothing selected → select all; everything selected → clear.
+            var std = checks.Where(x => x.known != null).ToList();
+            var on = !std.All(x => x.box.IsChecked == true);
+            foreach (var c in std) c.box.IsChecked = on;
+            all.IsChecked = on;
+        };
+        return all;
+    }
+
+    private static void SyncUserFiles(CheckBox all, List<(CheckBox box, string? known, string? path)> checks)
+    {
+        var std = checks.Where(x => x.known != null).ToList();
+        var n = std.Count(x => x.box.IsChecked == true);
+        all.IsChecked = n == 0 ? false : n == std.Count ? true : null;
+    }
+
     private async Task StepFoldersCreate()
     {
         _next.IsVisible = true;
         var known = (await Host.Client.CallAsync("known_folders.list"))!.AsArray();
         var p = new StackPanel();
         var checks = new List<(CheckBox, string?, string?)>(); // (box, known, path)
+        var all = UserFilesCheckBox(checks);
+        p.Children.Add(all);
         foreach (var k in known)
         {
             if ((string?)k!["path"] is not { } path) continue;
@@ -436,9 +474,12 @@ public sealed class WizardWindow : Window
             };
             AutomationProperties.SetAutomationId(c, "known-" + id);
             AutomationProperties.SetName(c, (string?)k["name"] ?? id);
+            c.Margin = new Thickness(24, 0, 0, 0);
+            c.IsCheckedChanged += (_, _) => SyncUserFiles(all, checks);
             checks.Add((c, id, null));
             p.Children.Add(c);
         }
+        SyncUserFiles(all, checks);
         var other = new Button { Content = Loc.T("+ Другая папка…", "+ Another folder…"), Margin = new Thickness(0, 8, 0, 0) };
         other.Click += async (_, _) =>
         {

@@ -10,8 +10,8 @@ obj/
 *.nupkg
 
 # Go
-/clients/agent-go/ufs-agent
-/clients/agent-go/ufs-agent.exe
+/examples/agent-go/ufs-agent
+/examples/agent-go/ufs-agent.exe
 
 # Python
 __pycache__/

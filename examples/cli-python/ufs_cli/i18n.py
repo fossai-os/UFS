@@ -21,7 +21,13 @@ MESSAGES = {
     "st_ok": ("всё синхронизировано", "up to date"), "st_sync": ("синхронизация…", "syncing…"),
     "st_locked": ("закрыто, нужен пароль", "locked, password needed"),
     "st_error": ("ошибка", "error"), "st_paused": ("пауза", "paused"),
-    "never": ("ещё не было", "never"), "this_pc": ("этот компьютер", "this computer"),
+    "never": ("—", "—"),
+    "fs_active": ("синхронизируется", "syncing"), "fs_paused": ("пауза", "paused"),
+    "fs_unconnected": ("не подключена здесь", "not connected here"),
+    "fs_awaiting": ("ждёт ответа", "waiting for an answer"),
+    "fs_unavailable": ("папка недоступна", "folder unavailable"),
+    "where_agent": ("служба ufs-agent {0} ({1}, PID {2})", "ufs-agent service {0} ({1}, PID {2})"),
+    "where_embedded": ("ядро UFS {0} в этой программе", "UFS core {0} in this program"), "this_pc": ("этот компьютер", "this computer"),
     "via": ("Работает через", "Connected to"),
     # vault
     "ask_name": ("Имя хранилища (например «Дом»): ", "Storage name (e.g. \"Home\"): "),
@@ -49,6 +55,8 @@ MESSAGES = {
     "pw_changed": ("Пароль изменён.", "Password changed."),
     # folders
     "folder_added": ("Папка добавлена: {0} → {1}", "Folder added: {0} → {1}"),
+    "user_files": ("Файлы пользователя — все стандартные папки сразу", "User files — all standard folders at once"),
+    "user_files_present": ("Все стандартные папки уже добавлены.", "All standard folders are already added."),
     "connected": ("Папка подключена.", "Folder connected."),
     "needs_answer": ("В локальной папке уже есть файлы. Ответьте на вопрос, чтобы продолжить:",
                      "The local folder already has files. Answer the question to continue:"),
@@ -69,8 +77,9 @@ MESSAGES = {
     # history
     "no_history": ("Сохранённых версий нет.", "No saved versions."),
     "restored": ("Восстановлено: {0}", "Restored: {0}"),
-    "reason_replaced": ("заменён", "replaced"), "reason_deleted": ("удалён", "deleted"),
-    "reason_conflict": ("конфликт", "conflict"),
+    "reason_replaced": ("заменён новой версией", "replaced by a newer version"),
+    "reason_deleted": ("удалён на другом компьютере", "deleted on another computer"),
+    "reason_take_remote": ("заменён при подключении папки", "replaced when the folder was connected"),
     # run / events
     "run_started": ("UFS работает в этом окне ({0}). Ctrl+C — остановить.",
                     "UFS is running in this window ({0}). Press Ctrl+C to stop."),

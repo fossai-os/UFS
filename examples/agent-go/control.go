@@ -24,7 +24,7 @@ import (
 	"sync"
 	"time"
 
-	ufs "github.com/anomal3/UFS/sdk/go"
+	ufs "github.com/fossai-os/UFS/sdk/go"
 )
 
 type agentInfo struct {

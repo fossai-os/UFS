@@ -13,7 +13,7 @@ from ufs import UfsError
 
 from .backend import Backend
 from .cli import (CliError, answer_interactively, ask, format_folders, format_question, format_report,
-                  format_status, human_size, open_questions, short, table, when)
+                  format_status, history_reason, human_size, open_questions, short, table, when)
 from .i18n import t
 
 CLEAR = "\x1b[2J\x1b[H"
@@ -179,11 +179,17 @@ class Tui:
             elif key == "a":
                 v = self.pick_vault()
                 if v:
-                    known = self.b.call("known_folders.list") or []
+                    known = [k for k in self.b.call("known_folders.list") or [] if k.get("path")]
+                    print(f"  0. {t('user_files')}")
                     for i, k in enumerate(known, 1):
                         print(f"  {i}. {k.get('name')}  {DIM}{k.get('path')}{RESET}")
                     s = ask(t("tui_add_how"))
-                    if s:
+                    if s == "0":
+                        have = {f.get("known") for f in self.b.call("folder.list", vault=v["vault"]) or []}
+                        names = [self.b.call("folder.add", vault=v["vault"], known=k["known"]).get("name")
+                                 for k in known if k["known"] not in have]
+                        self.message = t("folder_added", ", ".join(names), "…") if names else t("user_files_present")
+                    elif s:
                         if s.isdigit() and 0 < int(s) <= len(known):
                             r = self.b.call("folder.add", vault=v["vault"], known=known[int(s) - 1]["known"])
                         else:
@@ -197,7 +203,7 @@ class Tui:
                         self.message = t("no_history")
                     else:
                         items = items[:40]
-                        rows = [[i, when(h.get("time_ms")), h.get("reason"), human_size(h.get("size")), h.get("path")]
+                        rows = [[i, when(h.get("time_ms")), history_reason(h.get("reason")), human_size(h.get("size")), h.get("path")]
                                 for i, h in enumerate(items, 1)]
                         print(table(rows, ["#", t("col_time"), t("col_reason"), t("col_size"), t("col_path")]))
                         s = ask(t("tui_restore"))

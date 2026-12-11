@@ -68,6 +68,8 @@ public sealed class AddFolderWindow : FormWindow
     private readonly TextBox _path = new();
     private readonly TextBox _name = new() { Watermark = Loc.T("необязательно", "optional") };
     private List<(string? known, string label, string? path)> _items = new();
+    /// <summary>Marker of the "User files" item: all standard folders at once.</summary>
+    private const string UserFiles = "*user-files*";
 
     public AddFolderWindow(string vault) : base(Loc.T("Добавить папку", "Add a folder"))
     {
@@ -98,11 +100,14 @@ public sealed class AddFolderWindow : FormWindow
             var i = _known.SelectedIndex;
             if (i >= 0 && i < _items.Count && _items[i].known != null) _path.Text = _items[i].path;
             _path.IsEnabled = i == _items.Count - 1;
+            _name.IsEnabled = i < 0 || i >= _items.Count || _items[i].known != UserFiles;
         };
         Opened += async (_, _) =>
         {
             var known = (await Host.Client.CallAsync("known_folders.list"))!.AsArray();
             _items = known.Where(k => k!["path"] != null).Select(k => ((string?)k!["known"], (string)k["name"]!, (string?)k["path"])).ToList();
+            _items.Insert(0, (UserFiles, Loc.T("Файлы пользователя — все стандартные папки сразу", "User files — all standard folders at once"),
+                string.Join(", ", _items.Select(x => x.label))));
             _items.Add((null, Loc.T("Другая папка…", "Another folder…"), null));
             _known.ItemsSource = _items.Select(x => x.label).ToList();
             _known.SelectedIndex = 0;
@@ -113,6 +118,22 @@ public sealed class AddFolderWindow : FormWindow
     {
         var i = _known.SelectedIndex;
         var known = i >= 0 && i < _items.Count ? _items[i].known : null;
+        if (known == UserFiles)
+        {
+            // Every standard folder that is not in this storage yet.
+            var existing = (await Host.Client.CallAsync("folder.list", new JsonObject { ["vault"] = _vault }))!.AsArray()
+                .Select(f => (string?)f!["known"]).Where(k => k != null).ToHashSet();
+            var added = 0;
+            foreach (var (k, _, _) in _items.Where(x => x.known != null && x.known != UserFiles && !existing.Contains(x.known)))
+            {
+                await Host.Client.CallAsync("folder.add", new JsonObject { ["vault"] = _vault, ["known"] = k });
+                added++;
+            }
+            if (added == 0) { Error.Text = Loc.T("Все стандартные папки уже добавлены.", "All standard folders are already added."); return false; }
+            _ = Host.Refresh();
+            _ = Host.SyncAll();
+            return true;
+        }
         var path = known == null ? _path.Text?.Trim() : null;
         if (known == null && string.IsNullOrEmpty(path)) { Error.Text = Loc.T("Выберите папку.", "Choose a folder."); return false; }
         await Host.Client.CallAsync("folder.add", new JsonObject
@@ -245,7 +266,8 @@ public sealed class HistoryWindow : Window
     private static string Reason(string? r) => r switch
     {
         "replaced" => Loc.T("заменён версией с другого компьютера", "replaced by a version from another computer"),
-        "deleted" => Loc.T("удалён на другом компьютере", "deleted on another computer"),
+        "deleted_elsewhere" => Loc.T("удалён на другом компьютере", "deleted on another computer"),
+        "first_connect_take_remote" => Loc.T("заменён при подключении папки", "replaced when the folder was connected"),
         _ => r ?? "",
     };
 }

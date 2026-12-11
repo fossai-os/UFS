@@ -20,7 +20,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	ufs "github.com/anomal3/UFS/sdk/go"
+	ufs "github.com/fossai-os/UFS/sdk/go"
 	"golang.org/x/term"
 )
 

@@ -14,6 +14,8 @@ from typing import Any, Callable, Optional
 import ufs
 from ufs import Event, UfsError
 
+from .i18n import t
+
 
 def default_data_dir() -> Path:
     """The same folder the core, ufs-agent and the desktop client use."""
@@ -72,7 +74,7 @@ class AgentBackend(Backend):
         self._base = "http://" + info["addr"]
         self._token = info["token"]
         self._timeout = timeout
-        self.where = f"ufs-agent {info.get('version', '')} ({info['addr']}, PID {info.get('pid', '?')})"
+        self.where = t("where_agent", info.get("version", ""), info["addr"], info.get("pid", "?"))
         self._stop = threading.Event()
         self._streams: list = []
         # A stale agent.json (agent killed) must not be taken for a running agent.
@@ -167,7 +169,7 @@ class EmbeddedBackend(Backend):
     def __init__(self, data_dir: Path, start_sync: bool = False, device_name: Optional[str] = None,
                  lang: Optional[str] = None):
         self._client = ufs.Client(data_dir=str(data_dir), start_sync=start_sync, device_name=device_name, lang=lang)
-        self.where = f"core {ufs.native_version()} in this process"
+        self.where = t("where_embedded", ufs.native_version())
 
     def call(self, cmd: str, **args) -> Any:
         return self._client.call(cmd, **args)

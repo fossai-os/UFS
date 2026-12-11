@@ -7,6 +7,8 @@ into this process. Every command of docs/api.md is reachable through ``ufs call`
 from __future__ import annotations
 
 import argparse
+import shutil
+import textwrap
 import getpass
 import json
 import os
@@ -217,9 +219,31 @@ def format_status(vaults: list[dict]) -> str:
 def format_folders(folders: list[dict]) -> str:
     if not folders:
         return t("no_folders")
-    rows = [[short(f["id"]), f.get("name"), f.get("state"), f.get("files"), human_size(f.get("bytes")),
+    rows = [[short(f["id"]), f.get("name"), folder_state(f.get("state")), f.get("files"), human_size(f.get("bytes")),
              f.get("local_path") or ""] for f in folders]
     return table(rows, [t("col_folder"), t("col_name"), t("col_state"), t("col_files"), t("col_size"), t("col_path")])
+
+
+def history_reason(r: Optional[str]) -> str:
+    keys = {"replaced": "reason_replaced", "deleted_elsewhere": "reason_deleted",
+            "first_connect_take_remote": "reason_take_remote"}
+    return t(keys[r]) if r in keys else (r or "")
+
+
+def folder_state(s: Optional[str]) -> str:
+    keys = {"active": "fs_active", "paused": "fs_paused", "unconnected": "fs_unconnected",
+            "awaiting_first_connect": "fs_awaiting", "unavailable": "fs_unavailable"}
+    return t(keys[s]) if s in keys else (s or "")
+
+
+def _wrap(text: str, indent: str, first: Optional[str] = None) -> list[str]:
+    """Wraps by words to the terminal width (long explanations must not break mid-word)."""
+    width = max(40, min(shutil.get_terminal_size((100, 24)).columns, 120) - 1)
+    out = []
+    for para in text.splitlines() or [""]:
+        out += textwrap.wrap(para, width, initial_indent=first or indent, subsequent_indent=indent) or [indent]
+        first = None
+    return out
 
 
 def format_question(q: dict, numbered: bool = False) -> str:
@@ -227,11 +251,10 @@ def format_question(q: dict, numbered: bool = False) -> str:
     out = [f"── {q.get('title')}"]
     if where:
         out.append(f"   {where}")
-    for line in (q.get("explanation") or "").splitlines():
-        out.append(f"   {line}")
+    out += _wrap(q.get("explanation") or "", "   ")
     for i, c in enumerate(q.get("choices") or [], 1):
         label = f"{i}." if numbered else "•"
-        out.append(f"   {label} {c['label']} [{c['id']}] — {c.get('description', '')}")
+        out += _wrap(f"{c['label']} [{c['id']}] — {c.get('description', '')}", "     ", f"   {label} ")
     return "\n".join(out)
 
 
@@ -354,6 +377,21 @@ def cmd_folders(b: Backend, a) -> None:
 
 def cmd_add_folder(b: Backend, a) -> None:
     v = resolve_vault(b, a.vault)
+    if a.target in ("user-files", "all"):
+        # All standard folders of this computer that are not in the storage yet.
+        have = {f.get("known") for f in b.call("folder.list", vault=v["vault"]) or []}
+        added = []
+        for k in b.call("known_folders.list") or []:
+            if k.get("path") and k["known"] not in have:
+                r = b.call("folder.add", vault=v["vault"], known=k["known"])
+                added.append(r)
+                if not a.json:
+                    print(t("folder_added", r.get("name"), r.get("local_path")))
+        if a.json:
+            print_json(added)
+        elif not added:
+            print(t("user_files_present"))
+        return
     known = a.target if a.target in ("desktop", "documents", "downloads", "pictures", "music", "videos") else None
     r = b.call("folder.add", vault=v["vault"], known=known,
                local_path=None if known else str(Path(a.target).resolve()), name=a.name)
@@ -460,8 +498,7 @@ def cmd_history(b: Backend, a) -> None:
     if not items:
         print(t("no_history"))
         return
-    reasons = {"replaced": t("reason_replaced"), "deleted": t("reason_deleted"), "conflict": t("reason_conflict")}
-    rows = [[short(h["id"], 12), when(h.get("time_ms")), reasons.get(h.get("reason"), h.get("reason")),
+    rows = [[short(h["id"], 12), when(h.get("time_ms")), history_reason(h.get("reason")),
              human_size(h.get("size")), h.get("path")] for h in items]
     print(table(rows, ["ID", t("col_time"), t("col_reason"), t("col_size"), t("col_path")]))
 
@@ -604,7 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("password", "change the storage password", V)
     add("folders", "folders of a storage", V)
     add("add-folder", "start synchronizing a folder (desktop, documents, … or a path)", VREQ,
-        (["target"], dict(help="desktop | documents | downloads | pictures | music | videos | PATH")),
+        (["target"], dict(help="user-files (all standard folders) | desktop | documents | downloads | pictures | music | videos | PATH")),
         (["--name"], dict()))
     add("connect", "connect a folder of the storage to a local folder (second computer)", VREQ,
         (["folder"], dict()), (["path"], dict(nargs="?")))
@@ -680,7 +717,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         if a.command == "run":
             return run_foreground(a)
-        b = connect(a.data_dir, mode=a.mode or "auto", lang=a.lang)
+        # The console interface stays open, so without an agent it synchronizes by itself.
+        b = connect(a.data_dir, mode=a.mode or "auto", lang=a.lang, start_sync=a.command == "tui")
         try:
             if a.command == "tui":
                 from .tui import run_tui
