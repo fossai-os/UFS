@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Ufs.Tests/Ufs.Tests.csproj" />
+  <Project Path="Ufs/Ufs.csproj" />
+</Solution>

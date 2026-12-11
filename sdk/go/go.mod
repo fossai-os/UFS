@@ -1,0 +1,5 @@
+module github.com/anomal3/UFS/sdk/go
+
+go 1.25.0
+
+require github.com/ebitengine/purego v0.11.3
