@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ufs-cli"
+version = "0.1.0"
+description = "UFS (Unattended File Sync) command line and console interface"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+authors = [{ name = "Roman", email = "anomal3@yandex.ru" }]
+dependencies = ["ufs-sync>=0.1.0"]
+
+[project.scripts]
+ufs = "ufs_cli.cli:main"
+
+[tool.setuptools]
+packages = ["ufs_cli"]

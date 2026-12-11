@@ -16,10 +16,13 @@ Google Drive, Облако Mail.ru, Nextcloud / ownCloud или просто п�
 |---|---|
 | Шифрование, формат хранилища (`core/crates/ufs-crypto`, `ufs-format`) | ✅ готово, тесты |
 | Движок синхронизации, вопросы при конфликтах (`ufs-engine`) | ✅ готово, сценарные тесты |
-| Хранилища: память, локальная/сетевая папка (`ufs-backends`) | ✅ |
-| Облачные хранилища и свои серверы | ⏳ в работе |
-| Командный API, C ABI, SDK (C#, Go, Python, Java, Node, Kotlin, Swift, Dart, C/C++) | ⏳ |
-| Клиенты: C# Desktop, Go-служба, Python CLI | ⏳ |
+| Хранилища: папка/NAS, WebDAV (Nextcloud, ownCloud, Mail.ru), GitHub, GitLab и другие git-серверы, SVN, Яндекс.Диск, Google Drive (`ufs-backends`) | ✅ (вход через браузер для Яндекса и Google — ⏳) |
+| Командный API, C ABI (`ufs-api`, `ufs-ffi`, `ufsd`) | ✅ [docs/api.md](docs/api.md) |
+| SDK: C#, Go, Python, Java, Kotlin, Node.js, Dart, C/C++, Swift ([sdk/](sdk/README.md)) | ✅ (Swift ещё не проверен на Mac) |
+| Программа для рабочего стола на C# / Avalonia ([clients/desktop](clients/desktop/UfsDesktop/README.md)) | ✅ |
+| Служба ufs-agent на Go ([clients/agent-go](clients/agent-go/README.md)) | ✅ |
+| Командная строка и консольный интерфейс на Python ([clients/cli-python](clients/cli-python/README.md)) | ✅ |
+| Инструкции для новичков, проверка на нескольких компьютерах, CI | ⏳ |
 
 ## Главные принципы
 
@@ -35,7 +38,7 @@ Google Drive, Облако Mail.ru, Nextcloud / ownCloud или просто п�
 
 ## Для разработчиков
 
-Сборка ядра (Rust ≥ 1.85):
+Сборка ядра (Rust ≥ 1.89):
 
 ```powershell
 cd core
