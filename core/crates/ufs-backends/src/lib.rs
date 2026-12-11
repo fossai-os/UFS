@@ -12,6 +12,7 @@ pub mod http;
 pub mod local;
 pub mod memory;
 pub mod oauth;
+pub mod svn;
 pub mod webdav;
 pub mod yandex;
 
@@ -21,6 +22,7 @@ pub use github::{GitHubBackend, GitHubConfig};
 pub use local::LocalFolderBackend;
 pub use memory::MemoryBackend;
 pub use oauth::OAuthToken;
+pub use svn::{SvnBackend, SvnConfig};
 pub use webdav::{WebDavBackend, WebDavConfig, WebDavFlavor};
 pub use yandex::{YandexConfig, YandexDiskBackend};
 
