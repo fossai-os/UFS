@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ufs-crypto",
+    "crates/ufs-format",
+    "crates/ufs-backends",
+    "crates/ufs-engine",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+authors = ["Roman <anomal3@yandex.ru>"]
+repository = "https://github.com/anomal3/UFS"
+
+[workspace.dependencies]
+ufs-crypto = { path = "crates/ufs-crypto" }
+ufs-format = { path = "crates/ufs-format" }
+ufs-backends = { path = "crates/ufs-backends" }
+ufs-engine = { path = "crates/ufs-engine" }
+
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+blake3 = "1"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+hex = "0.4"
+zstd = "0.13"
+fastcdc = "3"
+uuid = { version = "1", features = ["v4", "serde"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+walkdir = "2"
+ignore = "0.4"
+dirs = "5"
+log = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

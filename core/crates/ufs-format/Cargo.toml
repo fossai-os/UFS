@@ -1,0 +1,24 @@
+[package]
+name = "ufs-format"
+description = "UFS on-storage format: vault header, content-defined chunks, packs, journals, head markers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+ufs-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+hex.workspace = true
+zstd.workspace = true
+fastcdc.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+rand.workspace = true

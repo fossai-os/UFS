@@ -1,0 +1,51 @@
+# Rust
+target/
+**/*.rs.bk
+
+# .NET
+bin/
+obj/
+*.user
+.vs/
+*.nupkg
+
+# Go
+/clients/agent-go/ufs-agent
+/clients/agent-go/ufs-agent.exe
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Java / Kotlin
+.gradle/
+*.class
+out/
+
+# Node
+node_modules/
+
+# Dart
+.dart_tool/
+pubspec.lock
+
+# Native libraries copied into SDK packages by build scripts
+sdk/**/native/
+sdk/**/runtimes/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local test vaults and secrets
+*.ufs-test/
+.env
