@@ -2,8 +2,11 @@
 
 *[Русский](README.md)*
 
-**UFS keeps your folders the same on all your computers — like OneDrive, but through a storage you
-choose, encrypted on your own computer.**
+**UFS is a library for keeping folders the same on all your computers — like OneDrive, but through
+a storage you choose, encrypted on your own computer.** The core is written in Rust; SDKs exist for
+C#, Go, Python, Java, Kotlin, Node.js, Dart, C/C++ and Swift — embed UFS into your own programs.
+Ready-made programs built on these SDKs live in [examples/](examples/README.md) and can be used right
+away.
 
 Desktop, Documents, Downloads and any other folder stay identical on your home and work computers,
 laptop and server. The data lives where you already have space:
@@ -31,18 +34,48 @@ a folder, USB stick or NAS
 
 ## Getting started
 
-📖 **[Step-by-step guide for beginners](docs/guide.en.md)** — choosing a storage, connecting each
-service, the second computer, how to answer UFS questions, restoring files and passwords.
+* **To use it** — 📖 [step-by-step guide for beginners](docs/guide.en.md): choosing a storage,
+  connecting each service, the second computer, how to answer UFS questions, restoring files and
+  passwords.
+* **To embed it** — 🧩 [SDK guide](docs/sdk.md) (in Russian, with an English summary) and the
+  [list of SDKs](sdk/README.md).
 
-## What is inside
+## Library and SDKs
 
-| Part | For | Where |
+| Language | Package | Documentation |
 |---|---|---|
-| Desktop app (Windows, macOS, Linux): tray icon, connection wizard, questions, version history | everyone | [clients/desktop](clients/desktop/README.md) |
-| `ufs-agent` service: syncs without a logged-in user (Windows service, systemd, launchd) | servers, NAS | [clients/agent-go](clients/agent-go/README.md) |
-| `ufs` command line and console interface | terminal, SSH | [clients/cli-python](clients/cli-python/README.md) |
-| SDKs: C#, Go, Python, Java, Kotlin, Node.js, Dart, C/C++, Swift | developers | [sdk](sdk/README.md) |
-| Rust core: encryption, format, sync engine, storages, command API | developers | [core](core), [docs/api.md](docs/api.md) |
+| C# / .NET | `Ufs` (assembly `Ufs.Net`) | [sdk/csharp](sdk/csharp/README.md) |
+| Python | `ufs-sync` | [sdk/python](sdk/python/README.md) |
+| Go | `github.com/fossai-os/UFS/sdk/go` | [sdk/go](sdk/go/README.md) |
+| Java | `io.github.anomal3:ufs` | [sdk/java](sdk/java/README.md) |
+| Kotlin | `ufs-kotlin` (coroutines, Flow) | [sdk/kotlin](sdk/kotlin/README.md) |
+| Node.js / TypeScript | `ufs-sync` | [sdk/node](sdk/node/README.md) |
+| Dart / Flutter | `ufs_sync` | [sdk/dart](sdk/dart/README.md) |
+| C / C++ | `ufs.h`, `ufs.hpp` | [sdk/cpp](sdk/cpp/README.md) |
+| Swift | `Ufs` (SwiftPM) | [sdk/swift](sdk/swift/README.md) |
+
+Every SDK works the same way: open UFS, create or connect a storage, add folders, receive events and
+answer conflict questions. Any command of [docs/api.md](docs/api.md) can also be called directly.
+
+```python
+import ufs
+with ufs.Client(start_sync=True) as u:
+    v = u.create_vault(ufs.storage.webdav(url, user, app_password, "nextcloud"), "Home", password)
+    print("Write down:", v["recovery_phrase"])
+    u.add_folder(v["vault"], known="desktop")
+```
+
+## Ready-made programs (examples)
+
+| Program | Built on | Where |
+|---|---|---|
+| Desktop app (Windows, macOS, Linux): tray icon, connection wizard, questions, version history | C# SDK + Avalonia | [examples/desktop](examples/desktop/README.md) |
+| `ufs-agent` service: syncs without a logged-in user (Windows service, systemd, launchd) | Go SDK | [examples/agent-go](examples/agent-go/README.md) |
+| `ufs` command line and console interface | Python SDK | [examples/cli-python](examples/cli-python/README.md) |
+
+| Main window | Conflict question |
+|---|---|
+| ![](docs/images/desktop-main.en.png) | ![](docs/images/desktop-questions.en.png) |
 
 ## Status
 
@@ -89,18 +122,8 @@ cargo test --workspace
 cargo build --release -p ufs-ffi     # ufs.dll / libufs.so / libufs.dylib for SDKs and clients
 ```
 
-Embedding UFS:
-
-```python
-import ufs
-with ufs.Client(start_sync=True) as u:
-    v = u.create_vault(ufs.storage.webdav(url, user, app_password, "nextcloud"), "Home", password)
-    print("Write down:", v["recovery_phrase"])
-    u.add_folder(v["vault"], known="desktop")
-```
-
-Other languages: [sdk/README.md](sdk/README.md). Any command can be sent as a JSON request through
-the C ABI, `ufsd` (stdin/stdout) or the `ufs-agent` HTTP channel.
+How to embed UFS: [docs/sdk.md](docs/sdk.md). Any command can be sent as a JSON request through the
+C ABI, `ufsd` (stdin/stdout) or the `ufs-agent` HTTP channel.
 
 Tools for the SDKs and clients install portably (the system is not changed):
 

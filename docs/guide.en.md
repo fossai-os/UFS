@@ -56,6 +56,8 @@ It is like OneDrive or Dropbox, with three differences:
 
 ### Windows, macOS, Linux — the desktop app
 
+![UFS main window: the "Home & Work" storage, Documents and Projects folders, one question waiting](images/desktop-main.en.png)
+
 The app lives in the notification area (next to the clock). The icon shows the state:
 
 | Icon | Meaning |
@@ -68,15 +70,15 @@ The app lives in the notification area (next to the clock). The icon shows the s
 
 > Installers will come with the first release on the
 > [Releases](https://github.com/fossai-os/UFS/releases) page. Until then you can build the app
-> yourself — see [clients/desktop](../clients/desktop/README.md).
+> yourself — see [examples/desktop](../examples/desktop/README.md).
 
 To start UFS automatically, enable "Start UFS when I sign in" in the settings. Closing the window
 does not stop synchronization — to quit completely, use the icon menu.
 
 ### Without a graphical interface
 
-* **A service** for servers and NAS — [ufs-agent](../clients/agent-go/README.md), see [section 12](#12-servers-nas-computers-nobody-logs-into).
-* **Command line and console interface** — [ufs](../clients/cli-python/README.md), see [section 13](#13-command-line).
+* **A service** for servers and NAS — [ufs-agent](../examples/agent-go/README.md), see [section 12](#12-servers-nas-computers-nobody-logs-into).
+* **Command line and console interface** — [ufs](../examples/cli-python/README.md), see [section 13](#13-command-line).
 
 ## 3. Choosing a storage
 
@@ -163,6 +165,8 @@ the storage description (`"type": "gdrive"`, see [api.md](api.md)).
 4. Press **Generate token** and paste it into UFS together with your GitHub login and the
    repository name (`ufs-vault` by default).
 
+![Connecting GitHub: step-by-step hint on creating a token](images/desktop-wizard-github.en.png)
+
 The repository will be **private**. Data lives in the `ufs` branch. When the repository grows to
 1 GB (GitHub's recommendation for git), UFS automatically starts putting new packs into Releases of
 the same repository.
@@ -232,10 +236,13 @@ shown in the main window.
 
 ## 6. Which folders to synchronize
 
-* **Desktop, Documents, Downloads, Pictures, Music, Videos** — one checkbox each. UFS finds where
-  they are on every computer, even if the user name differs or the folder was moved to another
-  drive.
-* **Any other folder** — the "+ Folder" button of the storage.
+* **User files** — one checkbox for all standard folders at once: Desktop, Documents, Downloads,
+  Pictures, Music, Videos; untick the ones you do not need below it. UFS finds where they are on
+  every computer, even if the user name differs or the folder was moved to another drive.
+* **Any other folder** — "+ Another folder…" in the wizard or the "+ Folder" button of the storage.
+
+Later, the "User files" item in the "+ Folder" window adds all standard folders at once (those
+already added are skipped); on the command line: `ufs add-folder STORAGE user-files`.
 
 What UFS does **not** synchronize by default: system and temporary files — `desktop.ini`,
 `Thumbs.db`, `.DS_Store`, Office temporary files `~$…` and LibreOffice `.~lock…`, `*.tmp`, the
@@ -273,7 +280,10 @@ UFS says in the question exactly what will be replaced. If in doubt, choose "Mer
 ## 8. UFS questions
 
 When UFS cannot decide safely by itself, it **asks a question**: the tray icon changes and a
-notification appears. Until you answer, nothing is overwritten or deleted — both versions are kept.
+notification appears.
+
+![A conflict question: explanation and three answers](images/desktop-questions.en.png)
+ Until you answer, nothing is overwritten or deleted — both versions are kept.
 Other files keep synchronizing meanwhile.
 
 | Situation | Why it asks | Choices |
@@ -328,9 +338,11 @@ All of this is in the storage menu of the main window.
 * **Pause** — the "Pause" button at the top of the main window for everything, or the "Pause"
   button of a folder for that folder only.
 * **Autostart** — "Start UFS when I sign in".
-* **Computer name** — this computer appears under it in the "Computers…" list and in the names of
-  conflict copies. By default it is the system's computer name; change it with
-  `ufs settings device_name=Laptop`.
+* **Name of this computer** — it appears under this name in the "Computers…" list and in the names
+  of conflict copies. By default it is the system's computer name.
+* **Language** — English or Russian.
+
+![The settings window](images/desktop-settings.en.png)
 
 ## 12. Servers, NAS, computers nobody logs into
 
@@ -343,7 +355,7 @@ ufs-agent service install --user     # Linux: a user service; macOS: a LaunchAge
 ```
 
 Then control it with the same program or with `ufs`: create or connect a storage, add folders,
-answer questions. Details: [service README](../clients/agent-go/README.md).
+answer questions. Details: [service README](../examples/agent-go/README.md).
 
 ## 13. Command line
 
@@ -357,7 +369,11 @@ ufs questions -i        # answer questions one by one
 ufs tui                 # console interface: S — sync, Q — questions, X — exit
 ```
 
-All commands: [README](../clients/cli-python/README.md).
+![ufs status, ufs folders and ufs questions in a console](images/cli.en.png)
+
+![The ufs tui console interface](images/tui.en.png)
+
+All commands: [README](../examples/cli-python/README.md).
 
 ## 14. If something goes wrong
 
