@@ -1,0 +1,17 @@
+[package]
+name = "ufsd"
+description = "UFS service process: speaks the JSON protocol over stdin/stdout (one JSON object per line)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ufsd"
+path = "src/main.rs"
+
+[dependencies]
+ufs-api.workspace = true
+serde_json.workspace = true

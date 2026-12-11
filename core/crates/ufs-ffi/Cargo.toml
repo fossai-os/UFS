@@ -1,0 +1,20 @@
+[package]
+name = "ufs-ffi"
+description = "UFS C ABI: ufs_init / ufs_call / ufs_call_async / ufs_free / ufs_shutdown — the base of every SDK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "ufs"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+ufs-api.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rand.workspace = true

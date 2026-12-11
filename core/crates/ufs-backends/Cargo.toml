@@ -1,6 +1,6 @@
 [package]
 name = "ufs-backends"
-description = "UFS storage backends: common trait, memory, local/network folder, WebDAV (Nextcloud, ownCloud, Mail.ru), GitHub, …"
+description = "UFS storage backends: common trait, memory, local/network folder, WebDAV (Nextcloud, ownCloud, Mail.ru), GitHub, any git server, SVN, Yandex Disk, Google Drive"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,10 +11,8 @@ repository.workspace = true
 [dependencies]
 thiserror.workspace = true
 blake3.workspace = true
-hex.workspace = true
 walkdir = "2"
 rand.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
 log.workspace = true

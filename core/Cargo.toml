@@ -5,12 +5,15 @@ members = [
     "crates/ufs-format",
     "crates/ufs-backends",
     "crates/ufs-engine",
+    "crates/ufs-api",
+    "crates/ufs-ffi",
+    "crates/ufsd",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 authors = ["Roman <anomal3@yandex.ru>"]
 repository = "https://github.com/anomal3/UFS"
@@ -20,6 +23,7 @@ ufs-crypto = { path = "crates/ufs-crypto" }
 ufs-format = { path = "crates/ufs-format" }
 ufs-backends = { path = "crates/ufs-backends" }
 ufs-engine = { path = "crates/ufs-engine" }
+ufs-api = { path = "crates/ufs-api" }
 
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
