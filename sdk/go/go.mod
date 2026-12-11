@@ -1,4 +1,4 @@
-module github.com/anomal3/UFS/sdk/go
+module github.com/fossai-os/UFS/sdk/go
 
 go 1.25.0
 

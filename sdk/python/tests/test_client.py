@@ -63,9 +63,64 @@ class ClientTest(unittest.TestCase):
             b.sync_now(vault)
             self.assertEqual(len(list(fb.iterdir())), 2)
             self.assertTrue(any(e.name == "vault.opened" for e in events))
+
+            # Devices: both computers are registered in the vault.
+            self.assertEqual(len(b.devices(vault)), 2)
+            self.assertEqual(b.get_vault(vault)["vault"], vault)
+
+            # History: B's copy is replaced by A's new version; the old one can be restored.
+            a.sync_now(vault)  # A takes the answer made on B first
+            old = (fb / "hello.txt").read_text(encoding="utf-8")
+            (fa / "hello.txt").write_text("version two", encoding="utf-8")
+            a.sync_now(vault)
+            b.sync_now(vault)
+            self.assertEqual((fb / "hello.txt").read_text(encoding="utf-8"), "version two")
+            versions = [h for h in b.history(vault, folder=folder) if h["path"] == "hello.txt"]
+            self.assertTrue(versions, b.history(vault))
+            restored = b.restore(vault, versions[0]["id"])
+            # The name is taken, so the version comes back next to it ("hello (восстановлено …).txt").
+            self.assertEqual(Path(restored).read_text(encoding="utf-8"), old)
+
+            # New access data must open the same vault.
+            with self.assertRaises(ufs.UfsError):
+                b.set_storage(vault, ufs.storage.memory("py-other-" + uuid.uuid4().hex))
+            b.set_storage(vault, st)
+
+            # New recovery phrase: 24 words, and it opens the vault on a third computer.
+            phrase = a.renew_recovery_phrase(vault)
+            self.assertEqual(len(phrase.split()), 24)
+            c = client("PC-C")
+            try:
+                self.assertEqual(c.open_vault(st, recovery_phrase=phrase), vault)
+                c.unlock_vault(vault, password="pw")
+            finally:
+                c.close()
+            with self.assertRaises(ValueError):
+                b.open_vault(st)
         finally:
             a.close()
             b.close()
+
+    def test_event_handlers(self):
+        got = []
+        with client("PC-E") as u:
+            h = u.on_event(got.append)
+            self.assertEqual(h, got.append)
+            self.assertTrue(u.remove_event_handler(h))
+            self.assertFalse(u.remove_event_handler(h))
+            u.call("vault.create", storage=ufs.storage.memory("py-" + uuid.uuid4().hex), name="E",
+                   password="pw", insecure_fast_kdf=True)
+        self.assertEqual(got, [])
+
+    def test_storage_helpers(self):
+        s = ufs.storage
+        self.assertEqual(s.git_ssh("git@host:me/r.git", "git", "C:/k/id_ed25519", provider="gitea"),
+                         {"type": "git", "url": "git@host:me/r.git", "provider": "gitea",
+                          "auth": {"type": "ssh_key", "user": "git", "private_key": "C:/k/id_ed25519"}})
+        self.assertEqual(s.git("u", "me", "tok")["auth"], {"type": "password", "user": "me", "password": "tok"})
+        self.assertEqual(s.svn("u"), {"type": "svn", "url": "u"})
+        self.assertEqual(s.google_drive("t"), {"type": "gdrive", "access_token": "t"})
+        self.assertFalse(s.github("o", "r", "t", create_repo=False)["create_repo"])
 
 
 if __name__ == "__main__":

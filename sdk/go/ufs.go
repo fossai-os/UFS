@@ -64,9 +64,9 @@ var (
 
 	eventCb, doneCb uintptr
 
-	clients   sync.Map // handle key -> *Client
-	pending   sync.Map // key -> chan string
-	nextKey   atomic.Uint64
+	clients sync.Map // handle key -> *Client
+	pending sync.Map // key -> chan string
+	nextKey atomic.Uint64
 )
 
 func libName() string {
@@ -148,12 +148,12 @@ func onEvent(user uintptr, js *byte) uintptr {
 	var e Event
 	if json.Unmarshal([]byte(gostr(js)), &e) == nil {
 		c.mu.Lock()
-		hs := append([]func(Event){}, c.handlers...)
+		hs := append([]handler{}, c.handlers...)
 		c.mu.Unlock()
 		for _, h := range hs {
 			func() {
 				defer func() { _ = recover() }()
-				h(e)
+				h.fn(e)
 			}()
 		}
 	}
@@ -181,8 +181,14 @@ type Client struct {
 	key      uintptr
 	ids      atomic.Uint64
 	mu       sync.Mutex
-	handlers []func(Event)
+	handlers []handler
+	nextH    uint64
 	closed   atomic.Bool
+}
+
+type handler struct {
+	id uint64
+	fn func(Event)
 }
 
 // Open starts UFS.
@@ -202,11 +208,25 @@ func Open(cfg Config) (*Client, error) {
 	return c, nil
 }
 
-// OnEvent adds an event handler; handlers run on a UFS background goroutine/thread.
-func (c *Client) OnEvent(h func(Event)) {
+// OnEvent adds an event handler and returns a function that removes it (safe to call twice).
+// Handlers run on a UFS background thread (not the goroutine that called Open); a panic in a
+// handler is recovered. Keep handlers short and hand long work to another goroutine.
+func (c *Client) OnEvent(h func(Event)) (remove func()) {
 	c.mu.Lock()
-	c.handlers = append(c.handlers, h)
+	c.nextH++
+	id := c.nextH
+	c.handlers = append(c.handlers, handler{id, h})
 	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for i, x := range c.handlers {
+			if x.id == id {
+				c.handlers = append(c.handlers[:i:i], c.handlers[i+1:]...)
+				return
+			}
+		}
+	}
 }
 
 type response struct {
@@ -252,6 +272,10 @@ func (c *Client) Call(cmd string, args any) (json.RawMessage, error) {
 // CallAsync runs a command in the background; the result arrives on the channel.
 func (c *Client) CallAsync(cmd string, args any) <-chan Result {
 	out := make(chan Result, 1)
+	if c.closed.Load() {
+		out <- Result{Err: errors.New("ufs: client is closed")}
+		return out
+	}
 	req, err := c.request(cmd, args)
 	if err != nil {
 		out <- Result{Err: err}

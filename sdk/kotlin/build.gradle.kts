@@ -19,5 +19,6 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    environment("UFS_LIB", System.getenv("UFS_LIB") ?: "")
     testLogging { events("passed", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

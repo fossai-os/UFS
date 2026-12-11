@@ -120,7 +120,8 @@ class Ufs {
 
   Ufs._(this._l);
 
-  /// Events from background work (sync.finished, questions.changed, …).
+  /// Events from background work (sync.finished, questions.changed, …), delivered on the isolate
+  /// that opened UFS. Stop listening with `StreamSubscription.cancel()`.
   Stream<UfsEvent> get events => _events.stream;
 
   static Ufs open([UfsConfig config = const UfsConfig()]) {
@@ -166,9 +167,15 @@ class Ufs {
     throw UfsError((e['code'] as String?) ?? 'internal', (e['message'] as String?) ?? text);
   }
 
-  /// Runs a command on a UFS thread (does not block the UI isolate).
+  /// Runs a command on a UFS thread (does not block the UI isolate). `null` arguments are omitted.
   Future<dynamic> call(String cmd, [Map<String, Object?>? args]) {
-    final req = _request(cmd, args).toNativeUtf8();
+    final String text;
+    try {
+      text = _request(cmd, args);
+    } on UfsError catch (e) {
+      return Future<dynamic>.error(e);
+    }
+    final req = text.toNativeUtf8();
     final key = ++_ids;
     final c = Completer<String>();
     _pending[key] = c;
@@ -189,6 +196,139 @@ class Ufs {
       malloc.free(req);
     }
   }
+
+  // -- convenience: one method per command of docs/api.md ------------------------------------
+
+  Future<Map<String, dynamic>> _map(String cmd, [Map<String, Object?>? args]) async =>
+      ((await call(cmd, args)) as Map).cast<String, dynamic>();
+
+  Future<List<dynamic>> _list(String cmd, [Map<String, Object?>? args]) async => (await call(cmd, args)) as List<dynamic>;
+
+  static void _oneSecret(String? password, String? recoveryPhrase) {
+    if ((password == null) == (recoveryPhrase == null)) {
+      throw ArgumentError('give exactly one of password / recoveryPhrase');
+    }
+  }
+
+  /// `{version, protocol, format}`.
+  Future<Map<String, dynamic>> version() => _map('version');
+
+  // vaults
+
+  /// Returns `{vault, recovery_phrase}`: show the 24 words and ask to write them down.
+  Future<Map<String, dynamic>> createVault(Map<String, Object?> storage, String name, String password,
+          {String? deviceName}) =>
+      _map('vault.create', {'storage': storage, 'name': name, 'password': password, 'device_name': deviceName});
+
+  /// Connects an existing vault (second computer); exactly one of [password] / [recoveryPhrase].
+  /// Returns the vault id.
+  Future<String> openVault(Map<String, Object?> storage, {String? password, String? recoveryPhrase, String? deviceName}) async {
+    _oneSecret(password, recoveryPhrase);
+    final r = await _map('vault.open',
+        {'storage': storage, 'password': password, 'recovery_phrase': recoveryPhrase, 'device_name': deviceName});
+    return r['vault'] as String;
+  }
+
+  /// Unlocks a vault whose key was lost on this computer; exactly one of [password] / [recoveryPhrase].
+  Future<void> unlockVault(String vault, {String? password, String? recoveryPhrase}) async {
+    _oneSecret(password, recoveryPhrase);
+    await call('vault.unlock', {'vault': vault, 'password': password, 'recovery_phrase': recoveryPhrase});
+  }
+
+  Future<List<dynamic>> vaults() => _list('vault.list');
+
+  /// One element of [vaults].
+  Future<Map<String, dynamic>> getVault(String vault) => _map('vault.get', {'vault': vault});
+
+  /// New access data (token, app password, moved server). Kept only if they open the same vault.
+  Future<void> setStorage(String vault, Map<String, Object?> storage) =>
+      call('vault.set_storage', {'vault': vault, 'storage': storage});
+
+  /// Disconnects this computer; data in the storage is not touched.
+  Future<void> forgetVault(String vault) => call('vault.forget', {'vault': vault});
+
+  Future<void> changePassword(String vault, String newPassword) =>
+      call('vault.change_password', {'vault': vault, 'new_password': newPassword});
+
+  /// Returns the new 24-word phrase; the old one stops working.
+  Future<String> renewRecoveryPhrase(String vault) async =>
+      (await _map('vault.renew_recovery', {'vault': vault}))['recovery_phrase'] as String;
+
+  /// `[{device, name, last_seen_ms, this_computer}]`.
+  Future<List<dynamic>> devices(String vault) => _list('vault.devices', {'vault': vault});
+
+  Future<Map<String, dynamic>> capacity(String vault) => _map('vault.capacity', {'vault': vault});
+
+  /// `{kind, location, has_vault, capacity}`: check access before creating a vault.
+  Future<Map<String, dynamic>> testStorage(Map<String, Object?> storage) => _map('storage.test', {'storage': storage});
+
+  // folders
+
+  /// `[{known, name, path}]`: desktop, documents, downloads, pictures, music, videos.
+  Future<List<dynamic>> knownFolders() => _list('known_folders.list');
+
+  Future<List<dynamic>> folders(String vault) => _list('folder.list', {'vault': vault});
+
+  /// Returns the folder id.
+  Future<String> addFolder(String vault, String localPath, {String? name, Map<String, Object?>? settings}) async =>
+      (await _map('folder.add', {'vault': vault, 'local_path': localPath, 'name': name, 'settings': settings}))['folder']
+          as String;
+
+  /// [known]: desktop, documents, downloads, pictures, music, videos. Returns the folder id.
+  Future<String> addKnownFolder(String vault, String known, {String? name}) async =>
+      (await _map('folder.add', {'vault': vault, 'known': known, 'name': name}))['folder'] as String;
+
+  /// Returns a question id when the local folder already has files (answer it), otherwise `null`.
+  Future<String?> connectFolder(String vault, String folder, {String? localPath}) async {
+    final r = await _map('folder.connect', {'vault': vault, 'folder': folder, 'local_path': localPath});
+    return r['result'] == 'needs_answer' ? r['question'] as String? : null;
+  }
+
+  /// Stops syncing the folder on this computer; local files stay.
+  Future<void> disconnectFolder(String vault, String folder) =>
+      call('folder.disconnect', {'vault': vault, 'folder': folder});
+
+  Future<void> pauseFolder(String vault, String folder, bool paused) =>
+      call('folder.pause', {'vault': vault, 'folder': folder, 'paused': paused});
+
+  /// [settings]: direction, ignore, default_ignores, developer_ignores, max_file_size, exclude_shortcuts.
+  Future<void> setFolderSettings(String vault, String folder, Map<String, Object?> settings) =>
+      call('folder.settings', {'vault': vault, 'folder': folder, 'settings': settings});
+
+  // sync and settings
+
+  /// `{"<vault>": {ok, report | error}}`.
+  Future<Map<String, dynamic>> syncNow([String? vault]) => _map('sync.now', {'vault': vault});
+
+  Future<void> startSync() => call('sync.start');
+
+  Future<void> stopSync() => call('sync.stop');
+
+  /// `{running, paused, vaults}`.
+  Future<Map<String, dynamic>> syncStatus() => _map('sync.status');
+
+  Future<Map<String, dynamic>> settings() => _map('settings.get');
+
+  /// `setSettings({'poll_normal_s': 60})`; returns the new settings.
+  Future<Map<String, dynamic>> setSettings(Map<String, Object?> changes) => _map('settings.set', changes);
+
+  // questions
+
+  Future<List<dynamic>> questions([String? vault]) => _list('questions.list', {'vault': vault});
+
+  Future<dynamic> answer(String vault, String question, String choice, {bool applyToSimilar = false}) => call(
+      'questions.answer', {'vault': vault, 'question': question, 'choice': choice, 'apply_to_similar': applyToSimilar});
+
+  // history
+
+  /// `[{id, folder, path, reason, time_ms, size}]`.
+  Future<List<dynamic>> history(String vault, {String? folder, String? path}) =>
+      _list('history.list', {'vault': vault, 'folder': folder, 'path': path});
+
+  /// Restores a version (`id` from [history]) into its folder and returns the restored path. If the
+  /// original name is taken, the copy is saved next to it under a new name.
+  Future<String> restore(String vault, int versionId) async =>
+      (await _map('history.restore', {'vault': vault, 'id': versionId}))['path'] as String;
 
   /// Stops synchronization. Waits for commands still running.
   Future<void> close() async {
@@ -212,8 +352,8 @@ class Storage {
   static Map<String, Object?> webdav(String url, String user, String password, {String flavor = 'generic'}) =>
       {'type': 'webdav', 'url': url, 'user': user, 'password': password, 'flavor': flavor};
 
-  static Map<String, Object?> github(String owner, String repo, String token) =>
-      {'type': 'github', 'owner': owner, 'repo': repo, 'token': token, 'create_repo': true};
+  static Map<String, Object?> github(String owner, String repo, String token, {bool createRepo = true}) =>
+      {'type': 'github', 'owner': owner, 'repo': repo, 'token': token, 'create_repo': createRepo};
 
   /// provider: gitlab, gitea, forgejo, gogs, bitbucket, git.
   static Map<String, Object?> git(String url, String user, String passwordOrToken, {String provider = 'git'}) => {
@@ -221,6 +361,14 @@ class Storage {
         'url': url,
         'provider': provider,
         'auth': {'type': 'password', 'user': user, 'password': passwordOrToken},
+      };
+
+  /// Git over SSH with a private key file. provider: gitlab, gitea, forgejo, gogs, bitbucket, git.
+  static Map<String, Object?> gitSsh(String url, String user, String privateKeyPath, {String provider = 'git'}) => {
+        'type': 'git',
+        'url': url,
+        'provider': provider,
+        'auth': {'type': 'ssh_key', 'user': user, 'private_key': privateKeyPath},
       };
 
   static Map<String, Object?> svn(String url, {String? user, String? password}) =>
@@ -240,6 +388,10 @@ class Storage {
         if (clientId != null) 'client_id': clientId,
         if (clientSecret != null) 'client_secret': clientSecret,
       };
+
+  /// Same as [gdrive].
+  static Map<String, Object?> googleDrive(String accessToken, {String? refreshToken, String? clientId, String? clientSecret}) =>
+      gdrive(accessToken, refreshToken: refreshToken, clientId: clientId, clientSecret: clientSecret);
 
   /// In-process storage for tests and examples.
   static Map<String, Object?> memory(String name) => {'type': 'memory', 'name': name};

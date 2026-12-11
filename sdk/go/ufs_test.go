@@ -43,6 +43,10 @@ func TestTwoComputers(t *testing.T) {
 	var mu sync.Mutex
 	var events []Event
 	a.OnEvent(func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
+	removed := 0
+	remove := a.OnEvent(func(Event) { mu.Lock(); removed++; mu.Unlock() })
+	remove()
+	remove()
 
 	var v CreatedVault
 	if err := a.CallInto("vault.create", map[string]any{"storage": st, "name": "Дом", "password": "pw", "insecure_fast_kdf": true}, &v); err != nil {
@@ -74,9 +78,52 @@ func TestTwoComputers(t *testing.T) {
 	if q, err := b.ConnectFolder(v.Vault, folder, fb); err != nil || q != "" {
 		t.Fatal(q, err)
 	}
-	b.SyncNow(v.Vault)
+	if rep, err := b.SyncReport(v.Vault); err != nil || !rep[v.Vault].OK {
+		t.Fatal(rep, err)
+	}
 	if got, _ := os.ReadFile(filepath.Join(fb, "hello.txt")); string(got) != "привет" {
 		t.Fatal(string(got))
+	}
+	if ds, err := b.Devices(v.Vault); err != nil || len(ds) != 2 || !ds[0].ThisComputer || ds[0].Name != "PC-B" {
+		t.Fatal(ds, err)
+	}
+
+	// History: the file on B is replaced by a download, the old text goes to history.
+	os.WriteFile(filepath.Join(fa, "hello.txt"), []byte("v2"), 0o644)
+	a.SyncNow(v.Vault)
+	b.SyncNow(v.Vault)
+	if got, _ := os.ReadFile(filepath.Join(fb, "hello.txt")); string(got) != "v2" {
+		t.Fatal(string(got))
+	}
+	hs, err := b.History(v.Vault, folder, "")
+	if err != nil || len(hs) != 1 || hs[0].Path != "hello.txt" || hs[0].Reason != "replaced" {
+		t.Fatal(hs, err)
+	}
+	restored, err := b.Restore(v.Vault, hs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(restored); string(got) != "привет" {
+		t.Fatal(restored, string(got))
+	}
+	os.Remove(restored)
+
+	// New access data must open the same vault.
+	if err := b.SetStorage(v.Vault, Memory(fmt.Sprintf("go-other-%x", rand.Uint64()))); !errors.As(err, &e) {
+		t.Fatal("set_storage to another storage:", err)
+	}
+
+	// Recovery phrase: renew, then open on a third computer with the new one.
+	phrase, err := a.RenewRecoveryPhrase(v.Vault)
+	if err != nil || len(strings.Fields(phrase)) != 24 || phrase == v.RecoveryPhrase {
+		t.Fatal(phrase, err)
+	}
+	c3 := open(t, "PC-C")
+	if _, err := c3.OpenVaultWithPhrase(st, v.RecoveryPhrase); !errors.As(err, &e) || e.Code != "wrong_secret" {
+		t.Fatal("old phrase:", err)
+	}
+	if id, err := c3.OpenVaultWith(st, OpenOptions{RecoveryPhrase: phrase, DeviceName: "PC-C2"}); err != nil || id != v.Vault {
+		t.Fatal(id, err)
 	}
 
 	os.WriteFile(filepath.Join(fa, "hello.txt"), []byte("A"), 0o644)
@@ -102,5 +149,23 @@ func TestTwoComputers(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no vault.opened event")
+	}
+	if removed != 0 {
+		t.Fatal("removed handler was called", removed)
+	}
+}
+
+func TestStorageHelpersOmitEmpty(t *testing.T) {
+	if s := SVN("https://x/svn", "", ""); len(s) != 2 {
+		t.Fatal(s)
+	}
+	if s := GoogleDrive("t", "", "id", ""); len(s) != 3 || s["client_id"] != "id" {
+		t.Fatal(s)
+	}
+	if s := GitHubRepo("me", "r", "t", false); s["create_repo"] != false {
+		t.Fatal(s)
+	}
+	if s := WebDAV("u", "a", "p", ""); s["flavor"] != "generic" {
+		t.Fatal(s)
 	}
 }

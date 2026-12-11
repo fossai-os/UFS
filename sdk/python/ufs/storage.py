@@ -35,6 +35,12 @@ def git(url: str, user: str = "git", password: Optional[str] = None, provider: s
     return {"type": "git", "url": url, "provider": provider, "auth": auth}
 
 
+def git_ssh(url: str, user: str, private_key_path: str, provider: str = "git") -> dict:
+    """Git over SSH with a private key file. provider: gitlab, gitea, forgejo, gogs, bitbucket, git."""
+    return {"type": "git", "url": url, "provider": provider,
+            "auth": {"type": "ssh_key", "user": user, "private_key": str(private_key_path)}}
+
+
 def svn(url: str, user: Optional[str] = None, password: Optional[str] = None) -> dict:
     return _clean({"type": "svn", "url": url, "user": user, "password": password})
 
@@ -47,6 +53,9 @@ def gdrive(access_token: str, refresh_token: Optional[str] = None, client_id: Op
            client_secret: Optional[str] = None) -> dict:
     return _clean({"type": "gdrive", "access_token": access_token, "refresh_token": refresh_token,
                    "client_id": client_id, "client_secret": client_secret})
+
+
+google_drive = gdrive
 
 
 def memory(name: str) -> dict:
