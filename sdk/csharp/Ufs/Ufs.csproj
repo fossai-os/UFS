@@ -5,7 +5,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Ufs</RootNamespace>
-    <AssemblyName>Ufs</AssemblyName>
+    <!-- Not "Ufs": on Windows Ufs.dll would collide with the native core library ufs.dll. -->
+    <AssemblyName>Ufs.Net</AssemblyName>
+    <PackageId>Ufs</PackageId>
     <Version>0.1.0</Version>
     <Authors>Roman</Authors>
     <Description>UFS (Unattended File Sync) for .NET: encrypted folder synchronization through GitHub, GitLab, WebDAV, Yandex Disk, Google Drive, SVN and other storages.</Description>

@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>Major</RollForward>
+    <AssemblyName>UfsDesktop</AssemblyName>
+    <RootNamespace>UfsDesktop</RootNamespace>
+    <ApplicationIcon>Assets\ufs.ico</ApplicationIcon>
+    <Version>0.1.0</Version>
+    <Authors>Roman</Authors>
+    <Product>UFS — Unattended File Sync</Product>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+    <!-- Folder with the UFS core library (ufs.dll / libufs.so / libufs.dylib). -->
+    <UfsNativeDir Condition="'$(UfsNativeDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\core\target\release</UfsNativeDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.22" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\sdk\csharp\Ufs\Ufs.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(UfsNativeDir)\ufs.dll" Link="ufs.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(UfsNativeDir)\ufs.dll')" />
+    <None Include="$(UfsNativeDir)\libufs.so" Link="libufs.so" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(UfsNativeDir)\libufs.so')" />
+    <None Include="$(UfsNativeDir)\libufs.dylib" Link="libufs.dylib" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(UfsNativeDir)\libufs.dylib')" />
+  </ItemGroup>
+
+</Project>

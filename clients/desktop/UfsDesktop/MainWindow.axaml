@@ -1,0 +1,90 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="using:UfsDesktop"
+        x:Class="UfsDesktop.MainWindow"
+        Title="UFS — Unattended File Sync"
+        Icon="/Assets/ufs.ico"
+        Width="860" Height="620" MinWidth="640" MinHeight="420"
+        WindowStartupLocation="CenterScreen">
+  <DockPanel Margin="18">
+    <!-- Header: status and main actions -->
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,14">
+      <Image Source="/Assets/ufs.png" Width="44" Height="44" Margin="0,0,12,0" VerticalAlignment="Center" />
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock Classes="h1" Text="UFS" />
+        <TextBlock Classes="hint" Text="{Binding StatusText}" />
+      </StackPanel>
+      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+        <Button Name="QuestionsButton" Click="OnQuestions" IsVisible="False" Background="#F59E0B" Foreground="White">
+          <TextBlock>
+            <Run Text="{l:T Ru='Вопросы: ', En='Questions: '}" /><Run Text="{Binding OpenQuestions}" />
+          </TextBlock>
+        </Button>
+        <Button Click="OnSyncNow" Content="{l:T Ru='Синхронизировать', En='Sync now'}" />
+        <Button Name="PauseButton" Click="OnPause" />
+        <Button Click="OnSettings" Content="{l:T Ru='Настройки', En='Settings'}" />
+      </StackPanel>
+    </Grid>
+
+    <Button Name="AddStorageButton" DockPanel.Dock="Bottom" Classes="accent" HorizontalAlignment="Left" Margin="0,14,0,0" Click="OnAddStorage"
+            Content="{l:T Ru='+ Подключить хранилище', En='+ Connect a storage'}" />
+
+    <Panel>
+      <!-- Empty state -->
+      <StackPanel Name="EmptyPanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="460" Spacing="10">
+        <TextBlock Classes="h2" TextAlignment="Center" Text="{l:T Ru='Хранилище ещё не подключено', En='No storage connected yet'}" />
+        <TextBlock Classes="hint" TextAlignment="Center"
+                   Text="{l:T Ru='Хранилище — это облако или сервер, через которое ваши компьютеры обмениваются файлами: Nextcloud, Яндекс.Диск, GitHub, свой GitLab, сетевая папка. Все файлы шифруются на компьютере, хранилище видит только зашифрованные пакеты.', En='A storage is the cloud or server your computers exchange files through: Nextcloud, Yandex Disk, GitHub, your own GitLab, a network folder. Files are encrypted on the computer; the storage only sees encrypted packs.'}" />
+        <Button Classes="accent" HorizontalAlignment="Center" Click="OnAddStorage" Content="{l:T Ru='Подключить хранилище', En='Connect a storage'}" />
+      </StackPanel>
+
+      <ScrollViewer Name="VaultScroll">
+        <ItemsControl ItemsSource="{Binding Vaults}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Border Classes="card" Margin="0,0,0,12">
+                <StackPanel Spacing="8">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel>
+                      <TextBlock Classes="h2" Text="{Binding Name}" />
+                      <TextBlock Classes="hint" Text="{Binding Location}" />
+                      <TextBlock Classes="hint" Text="{Binding SyncInfo}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
+                      <ProgressBar IsIndeterminate="True" Width="60" IsVisible="{Binding Syncing}" VerticalAlignment="Center" />
+                      <Button Click="OnUnlock" IsVisible="{Binding Locked}" Content="{l:T Ru='Ввести пароль', En='Enter password'}" />
+                      <Button Click="OnAddFolder" IsVisible="{Binding Open}" Content="{l:T Ru='+ Папка', En='+ Folder'}" />
+                      <Button Click="OnVaultMenu" Content="…" />
+                    </StackPanel>
+                  </Grid>
+                  <TextBlock Foreground="#DC2626" TextWrapping="Wrap" Text="{Binding Problem}" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                  <ItemsControl ItemsSource="{Binding Folders}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,6,0,0">
+                          <StackPanel>
+                            <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
+                            <TextBlock Classes="hint" Text="{Binding LocalPath}" IsVisible="{Binding Connected}" />
+                            <TextBlock Classes="hint">
+                              <Run Text="{Binding StateText}" /><Run Text=" · " /><Run Text="{Binding Details}" />
+                            </TextBlock>
+                          </StackPanel>
+                          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Click="OnOpenFolder" IsVisible="{Binding Connected}" Content="{l:T Ru='Открыть', En='Open'}" />
+                            <Button Click="OnConnectFolder" IsVisible="{Binding !Connected}" Content="{l:T Ru='Подключить здесь', En='Connect here'}" />
+                            <Button Click="OnPauseFolder" IsVisible="{Binding Connected}" Content="{Binding PauseLabel}" />
+                            <Button Click="OnFolderMenu" Content="…" />
+                          </StackPanel>
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+    </Panel>
+  </DockPanel>
+</Window>
