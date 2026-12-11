@@ -52,12 +52,16 @@
                       <TextBlock Classes="hint" Text="{Binding SyncInfo}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Top">
-                      <ProgressBar IsIndeterminate="True" Width="60" IsVisible="{Binding Syncing}" VerticalAlignment="Center" />
                       <Button Click="OnUnlock" IsVisible="{Binding Locked}" Content="{l:T Ru='Ввести пароль', En='Enter password'}" />
                       <Button Click="OnAddFolder" IsVisible="{Binding Open}" Content="{l:T Ru='+ Папка', En='+ Folder'}" />
                       <Button Click="OnVaultMenu" Content="…" />
                     </StackPanel>
                   </Grid>
+                  <StackPanel Spacing="3" IsVisible="{Binding Syncing}">
+                    <ProgressBar Minimum="0" Maximum="100" Height="6" Value="{Binding Percent}"
+                                 IsIndeterminate="{Binding !PercentKnown}" AutomationProperties.Name="{Binding ProgressText}" />
+                    <TextBlock Classes="hint" TextWrapping="Wrap" Text="{Binding ProgressText}" />
+                  </StackPanel>
                   <TextBlock Foreground="#DC2626" TextWrapping="Wrap" Text="{Binding Problem}" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}" />
                   <ItemsControl ItemsSource="{Binding Folders}">
                     <ItemsControl.ItemTemplate>

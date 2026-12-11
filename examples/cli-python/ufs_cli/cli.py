@@ -64,10 +64,28 @@ def vault_state(v: dict) -> str:
         err = (v.get("open_error") or {}).get("message")
         return t("st_locked") + (f": {err}" if err else "")
     if v.get("syncing"):
-        return t("st_sync")
+        return format_progress(v.get("progress")) or t("st_sync")
     if v.get("last_error"):
         return t("st_error") + ": " + (v["last_error"].get("message") or "")
     return t("st_ok")
+
+
+def format_progress(p: Optional[dict], long: bool = False) -> str:
+    """`sync.progress` / vault.list "progress": "отправка 56.5%" (long: with sizes and files)."""
+    if not p or p.get("phase") in (None, "idle"):
+        return ""
+    label = {"uploading": t("ph_up"), "downloading": t("ph_down")}.get(p["phase"], t("ph_check"))
+    bt, bd, ft, fd = (p.get(k, 0) or 0 for k in ("bytes_total", "bytes_done", "files_total", "files_done"))
+    if not bt and not ft:
+        return label + "…"
+    pct = bd * 100 / bt if bt else fd * 100 / ft
+    out = f"{label} {pct:.1f}%"
+    if long:
+        if bt:
+            out += f" — {human_size(min(bd, bt))} {t('of')} {human_size(bt)}"
+        if ft:
+            out += f" · {fd} {t('of')} {ft} {t('files')}"
+    return out
 
 
 def short(s: str, n: int = 8) -> str:
@@ -440,7 +458,22 @@ def cmd_pause(b: Backend, a, paused: bool) -> None:
 
 def cmd_sync(b: Backend, a) -> None:
     vault = resolve_vault(b, a.vault)["vault"] if a.vault else None
+    live = sys.stderr.isatty() and not a.json
+    if live:
+        # one line that updates while the pass runs: "отправка 56.5% — 1.2 GB из 2.1 GB · 340 из 600 файлов"
+        width = [0]
+
+        def show(ev):
+            if ev.name == "sync.progress" and (vault is None or ev.vault == vault):
+                line = format_progress(ev.data, long=True)
+                sys.stderr.write("\r" + line.ljust(width[0]))
+                width[0] = max(width[0], len(line))
+                sys.stderr.flush()
+        b.on_event(show)
     r = b.call("sync.now", vault=vault) or {}
+    if live:
+        sys.stderr.write("\r" + " " * width[0] + "\r")
+        sys.stderr.flush()
     if a.json:
         return print_json(r)
     names = {v["vault"]: v["name"] for v in b.call("vault.list") or []}

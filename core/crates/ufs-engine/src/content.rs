@@ -1,6 +1,7 @@
 //! Reading files into chunks/packs (upload) and assembling files from chunks (download).
 
 use crate::db::Db;
+use crate::model::ProgressCell;
 use crate::{EngineError, Result};
 use std::collections::HashMap;
 use std::fs;
@@ -25,6 +26,9 @@ pub struct Uploader {
     /// Packs uploaded during this pass; announced by `Op::Pack` in the next segment.
     pub packs: Vec<(PackId, Vec<PackEntry>)>,
     pub uploaded_bytes: u64,
+    progress: Arc<ProgressCell>,
+    /// File bytes in the pack being filled (not in the storage yet).
+    writer_raw: u64,
 }
 
 /// Content description of a file.
@@ -35,8 +39,8 @@ pub struct FileContent {
 }
 
 impl Uploader {
-    pub fn new(keys: Keys, backend: Arc<dyn Backend>, target: usize) -> Self {
-        Uploader { keys, backend, target, writer: None, fresh: HashMap::new(), packs: vec![], uploaded_bytes: 0 }
+    pub fn new(keys: Keys, backend: Arc<dyn Backend>, target: usize, progress: Arc<ProgressCell>) -> Self {
+        Uploader { keys, backend, target, writer: None, fresh: HashMap::new(), packs: vec![], uploaded_bytes: 0, progress, writer_raw: 0 }
     }
 
     fn upload_current(&mut self) -> Result<()> {
@@ -46,10 +50,30 @@ impl Uploader {
             }
             let (id, bytes, entries) = w.finish(&self.keys);
             self.uploaded_bytes += bytes.len() as u64;
-            self.backend.apply(vec![Change::Put { path: id.storage_path(), data: bytes }])?;
+            // While the pack is being sent, the progress moves with the bytes on the wire.
+            let raw = self.writer_raw;
+            let p = self.progress.clone();
+            let backend = self.backend.clone();
+            let r = ufs_backends::http::with_send_progress(
+                move |sent, total| p.unsent(raw - raw * sent / total.max(1)),
+                || backend.apply(vec![Change::Put { path: id.storage_path(), data: bytes }]),
+            );
+            if let Err(e) = r {
+                // put back what was in the pack: the next pass reads these files again
+                self.writer_raw = 0;
+                self.progress.unsent(0);
+                return Err(e.into());
+            }
+            self.writer_raw = 0;
+            self.progress.unsent(0);
             self.packs.push((id, entries));
         }
         Ok(())
+    }
+
+    /// Chunks added during this pass that are already announced in a published segment.
+    pub fn forget_published(&mut self) {
+        self.fresh.clear();
     }
 
     /// Uploads the partially filled pack, if any.
@@ -72,6 +96,7 @@ impl Uploader {
             let id = ChunkId(self.keys.chunk_id(&chunk));
             refs.push(ChunkRef { id, len: chunk.len() as u32 });
             if self.fresh.contains_key(&id) || db.has_chunk(&id)? {
+                self.progress.processed(chunk.len() as u64);
                 continue;
             }
             let enc = encode_chunk(&self.keys, &chunk, compress);
@@ -80,6 +105,9 @@ impl Uploader {
             }
             self.writer.get_or_insert_with(|| PackWriter::new(self.target)).add(&enc);
             self.fresh.insert(id, ());
+            self.writer_raw += chunk.len() as u64;
+            self.progress.unsent(self.writer_raw);
+            self.progress.processed(chunk.len() as u64);
         }
         Ok(FileContent { hash: hasher.finalize().to_hex().to_string(), chunks: refs, size })
     }
@@ -102,7 +130,7 @@ pub fn fetch_chunk(keys: &Keys, backend: &dyn Backend, db: &Db, id: &ChunkId) ->
 
 /// Writes the content described by `chunks` to `tmp`, verifying the whole-file hash.
 /// Returns the number of bytes written.
-pub fn assemble(keys: &Keys, backend: &dyn Backend, db: &Db, chunks: &[ChunkRef], expected_hash: &str, tmp: &Path) -> Result<u64> {
+pub fn assemble(keys: &Keys, backend: &dyn Backend, db: &Db, chunks: &[ChunkRef], expected_hash: &str, tmp: &Path, progress: &ProgressCell) -> Result<u64> {
     let mut hasher = keys.content_hasher();
     let mut out = std::io::BufWriter::new(fs::File::create(tmp)?);
     let mut written = 0u64;
@@ -116,6 +144,7 @@ pub fn assemble(keys: &Keys, backend: &dyn Backend, db: &Db, chunks: &[ChunkRef]
         hasher.update(&data);
         out.write_all(&data)?;
         written += data.len() as u64;
+        progress.processed(data.len() as u64);
         last = Some((r.id, data));
     }
     out.flush()?;

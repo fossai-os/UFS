@@ -765,6 +765,12 @@ impl Service {
                 let e = self.engine(q.vault)?;
                 let rep = e.answer(q.question, &q.choice, q.apply_to_similar)?;
                 self.shared.refresh_counts(q.vault, &e);
+                if rep.deferred {
+                    // a pass was running: run another one right after it to carry the answer out
+                    if let Some(s) = self.shared.lock().slots.get(&q.vault) {
+                        *s.rt.dirty_since.lock().unwrap() = Some(0);
+                    }
+                }
                 self.shared.wake.notify_all();
                 to_value(rep)
             }
@@ -831,6 +837,13 @@ impl Service {
             added_ms: now_ms(),
         };
         let engine = Arc::new(engine);
+        // Progress of long passes: `sync.progress` events (a few per second at most).
+        let weak = Arc::downgrade(&self.shared);
+        engine.set_progress_hook(Some(Arc::new(move |p: &ufs_engine::SyncProgress| {
+            if let Some(sh) = weak.upgrade() {
+                sh.emit("sync.progress", Some(vault), serde_json::to_value(p).unwrap_or_default());
+            }
+        })));
         {
             let mut st = self.shared.lock();
             let rt = st.slots.remove(&vault).map(|s| s.rt).unwrap_or_else(Runtime::new);
@@ -1016,6 +1029,7 @@ fn slot_json(s: &Slot) -> Value {
         "folders": s.rt.folders,
         "open_questions": s.rt.open_questions,
         "syncing": s.rt.syncing,
+        "progress": s.engine.as_ref().map(|e| e.progress()).filter(|p| p.phase != "idle"),
         "last_sync_ms": s.rt.last_sync_ms,
         "last_change_ms": s.rt.last_change_ms,
         "next_poll_ms": s.rt.next_poll_ms,

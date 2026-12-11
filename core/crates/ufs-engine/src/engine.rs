@@ -12,7 +12,7 @@
 
 use crate::content::{Uploader, assemble, hash_file};
 use crate::db::{Db, HistoryRow};
-use crate::model::{FileRow, FolderRow, FolderState, RemoteVersion, SyncReport, now_ms, same_content};
+use crate::model::{FileRow, FolderRow, FolderState, ProgressCell, RemoteVersion, SyncProgress, SyncReport, now_ms, same_content};
 use crate::questions::{
     CompareStats, DeleteOrigin, LIST_CAP, Question, QuestionData, QuestionRow, QuestionState, VersionInfo, keep_both_name, render,
 };
@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 use ufs_backends::{Backend, Change};
 use ufs_crypto::{KdfParams, Key, Keys};
 use ufs_format::header::{HEADER_FILE, VaultHeader};
@@ -75,8 +76,36 @@ pub struct FolderInfo {
 }
 
 pub struct Engine {
+    /// The synchronization pass and commands that talk to the storage.
     inner: Mutex<Inner>,
+    /// Quick local commands (lists, adding folders, questions, history) use their own index
+    /// connection, so they never wait for a running pass, which may upload for hours.
+    side: Mutex<Side>,
+    progress: Arc<ProgressCell>,
 }
+
+/// Local-only part of the engine for quick commands (second SQLite connection, shared clock).
+struct Side {
+    db: Db,
+    keys: Keys,
+    device: DeviceId,
+    clock: Arc<Mutex<Clock>>,
+    opts: EngineOptions,
+}
+
+impl Side {
+    fn tick(&self) -> Hlc {
+        self.clock.lock().unwrap_or_else(|p| p.into_inner()).tick(now_ms())
+    }
+    fn render(&self, q: &QuestionRow) -> Result<Question> {
+        render_question(&self.db, q, self.opts.lang)
+    }
+}
+
+/// Publish what is ready at least this often while a big folder is being uploaded, so an
+/// interrupted upload continues where it stopped.
+const PUBLISH_EVERY_PACKS: usize = 4;
+const PUBLISH_EVERY: Duration = Duration::from_secs(120);
 
 struct Inner {
     backend: Arc<dyn Backend>,
@@ -86,7 +115,8 @@ struct Inner {
     db: Db,
     device: DeviceId,
     device_name: String,
-    clock: Clock,
+    clock: Arc<Mutex<Clock>>,
+    progress: Arc<ProgressCell>,
     vault_dir: PathBuf,
     opts: EngineOptions,
     last_marker: Option<String>,
@@ -100,6 +130,8 @@ struct Pending {
     ops: Vec<Op>,
     rows: Vec<FileRow>,
     close: Vec<QuestionRow>,
+    /// How many ops at the start of `ops` came from the outbox (removed from it on publish).
+    outbox_taken: usize,
 }
 
 impl Engine {
@@ -113,7 +145,7 @@ impl Engine {
         backend.apply(vec![Change::Put { path: HEADER_FILE.into(), data: nv.header.to_json() }])?;
         let phrase = nv.recovery.to_phrase();
         let inner = Inner::init(backend, nv.header, nv.master, data_dir, &o.device_name, opts)?;
-        Ok((Engine { inner: Mutex::new(inner) }, phrase))
+        Ok((Engine::from_inner(inner)?, phrase))
     }
 
     /// Opens an existing vault: on a new computer (joins it) or again on a known one.
@@ -127,11 +159,37 @@ impl Engine {
             Secret::MasterKey(k) => k,
         };
         let inner = Inner::init(backend, header, master, data_dir, device_name, opts)?;
-        Ok(Engine { inner: Mutex::new(inner) })
+        Engine::from_inner(inner)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn from_inner(inner: Inner) -> Result<Engine> {
+        let side = Side {
+            db: Db::open(&inner.vault_dir.join("index.db"))?,
+            keys: inner.keys.clone(),
+            device: inner.device,
+            clock: inner.clock.clone(),
+            opts: inner.opts.clone(),
+        };
+        let progress = inner.progress.clone();
+        Ok(Engine { inner: Mutex::new(inner), side: Mutex::new(side), progress })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn side(&self) -> MutexGuard<'_, Side> {
+        self.side.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Where the running pass is (phase `idle` when none runs). Never waits for the pass.
+    pub fn progress(&self) -> SyncProgress {
+        self.progress.get()
+    }
+
+    /// Called (from the pass thread, at most ~3 times a second) as the pass advances.
+    pub fn set_progress_hook(&self, hook: Option<Arc<dyn Fn(&SyncProgress) + Send + Sync>>) {
+        self.progress.set_hook(hook);
     }
 
     pub fn vault_id(&self) -> VaultId {
@@ -172,23 +230,22 @@ impl Engine {
 
     /// Adds a new folder to the vault, connected to `local_path` on this computer.
     pub fn add_folder(&self, name: &str, known: Option<KnownFolder>, local_path: &Path, settings: FolderSettings) -> Result<FolderId> {
-        let mut g = self.lock();
+        let g = self.side();
         fs::create_dir_all(local_path)?;
         let hlc = g.tick();
         let def = FolderDef { id: FolderId::random(), name: name.into(), known, created_by: g.device, created: hlc };
         g.db.tx(|db| {
             db.put_folder_def(&def)?;
             db.set_folder_local(&def.id, Some(local_path), FolderState::Active, &settings)?;
-            Ok(())
+            push_outbox(db, Op::FolderPut { def: def.clone(), hlc })
         })?;
-        g.push_outbox(Op::FolderPut { def: def.clone(), hlc })?;
         Ok(def.id)
     }
 
     /// Connects a folder that already exists in the vault (created on another computer).
     pub fn connect_folder(&self, folder: FolderId, local_path: &Path, settings: FolderSettings) -> Result<ConnectOutcome> {
-        let g = self.lock();
-        g.connect_folder(folder, local_path, settings)
+        let g = self.side();
+        connect_folder(&g.db, &g.keys, folder, local_path, settings)
     }
 
     /// Stops synchronizing a folder on this computer. Local files and the vault folder stay.
@@ -209,13 +266,13 @@ impl Engine {
     }
 
     pub fn set_folder_settings(&self, folder: FolderId, settings: FolderSettings) -> Result<()> {
-        let g = self.lock();
+        let g = self.side();
         let f = g.db.folder(&folder)?.ok_or_else(|| EngineError::NotFound(format!("folder {folder}")))?;
         g.db.set_folder_local(&folder, f.local_path.as_deref(), f.state, &settings)
     }
 
     pub fn pause_folder(&self, folder: FolderId, paused: bool) -> Result<()> {
-        let g = self.lock();
+        let g = self.side();
         let f = g.db.folder(&folder)?.ok_or_else(|| EngineError::NotFound(format!("folder {folder}")))?;
         let state = match (paused, f.state) {
             (true, FolderState::Active | FolderState::Unavailable) => FolderState::Paused,
@@ -226,7 +283,7 @@ impl Engine {
     }
 
     pub fn folders(&self) -> Result<Vec<FolderInfo>> {
-        let g = self.lock();
+        let g = self.side();
         let open = g.db.questions(&[QuestionState::Open])?;
         g.db.folders()?
             .into_iter()
@@ -251,7 +308,7 @@ impl Engine {
 
     /// Other computers of this vault: (id, name, last activity ms).
     pub fn devices(&self) -> Result<Vec<(DeviceId, String, u64)>> {
-        let g = self.lock();
+        let g = self.side();
         Ok(g.db.devices()?.into_iter().filter(|(d, _, _)| *d != g.device).collect())
     }
 
@@ -269,12 +326,12 @@ impl Engine {
 
     /// Open and answered-but-not-yet-applied questions, rendered in the engine language.
     pub fn questions(&self) -> Result<Vec<Question>> {
-        let g = self.lock();
+        let g = self.side();
         g.db.questions(&[QuestionState::Open, QuestionState::Answered])?.iter().map(|q| g.render(q)).collect()
     }
 
     pub fn question(&self, id: QuestionId) -> Result<Question> {
-        let g = self.lock();
+        let g = self.side();
         let q = g.db.question(&id)?.ok_or_else(|| EngineError::NotFound(format!("question {id}")))?;
         g.render(&q)
     }
@@ -282,7 +339,18 @@ impl Engine {
     /// Answers a question. With `apply_to_similar`, the same choice is applied to all open
     /// questions of the same kind in the same folder. Then a synchronization pass is run.
     pub fn answer(&self, id: QuestionId, choice: &str, apply_to_similar: bool) -> Result<SyncReport> {
-        let mut g = self.lock();
+        self.record_answer(id, choice, apply_to_similar)?;
+        // Carry it out now, unless a pass is running: then the next pass does (the caller should
+        // ask for one; the report says `deferred`).
+        match self.inner.try_lock() {
+            Ok(mut g) => g.sync(),
+            Err(TryLockError::Poisoned(p)) => p.into_inner().sync(),
+            Err(TryLockError::WouldBlock) => Ok(SyncReport { idle: true, deferred: true, ..Default::default() }),
+        }
+    }
+
+    fn record_answer(&self, id: QuestionId, choice: &str, apply_to_similar: bool) -> Result<()> {
+        let g = self.side();
         let q = g.db.question(&id)?.ok_or_else(|| EngineError::NotFound(format!("question {id}")))?;
         if q.state != QuestionState::Open {
             return Err(EngineError::InvalidAnswer("the question is already answered".into()));
@@ -305,19 +373,18 @@ impl Engine {
                 db.put_question(&t)?;
             }
             Ok(())
-        })?;
-        g.sync()
+        })
     }
 
     /// Local versions kept by UFS before they were replaced or deleted.
     pub fn history(&self, folder: Option<FolderId>, path: Option<&str>) -> Result<Vec<HistoryRow>> {
-        self.lock().db.history(folder.as_ref(), path)
+        self.side().db.history(folder.as_ref(), path)
     }
 
     /// Copies a history version back into its folder (as `name (восстановлено …).ext` if the
     /// original name is taken). Returns the restored path.
     pub fn restore_history(&self, id: i64) -> Result<PathBuf> {
-        let g = self.lock();
+        let g = self.side();
         let h = g.db.history(None, None)?.into_iter().find(|h| h.id == id).ok_or_else(|| EngineError::NotFound(format!("history {id}")))?;
         let f = g.db.folder(&h.folder)?.ok_or_else(|| EngineError::NotFound("folder".into()))?;
         let root = f.local_path.ok_or_else(|| EngineError::Other("the folder is not connected on this computer".into()))?;
@@ -340,7 +407,7 @@ impl Engine {
 
     /// Removes history versions older than the configured retention.
     pub fn prune_history(&self) -> Result<usize> {
-        let g = self.lock();
+        let g = self.side();
         let limit = now_ms().saturating_sub(g.opts.keep_versions_days as u64 * 86_400_000);
         let mut n = 0;
         for h in g.db.history(None, None)? {
@@ -398,6 +465,7 @@ impl Inner {
         db.set_device(&device, device_name, now_ms())?;
         let mut clock = Clock::new(device);
         clock.observe(&Hlc { wall_ms: db.meta_u64("clock_wall")?, counter: db.meta_u64("clock_counter")? as u32, device });
+        let clock = Arc::new(Mutex::new(clock));
         let inner = Inner {
             backend,
             header,
@@ -407,6 +475,7 @@ impl Inner {
             device,
             device_name: device_name.into(),
             clock,
+            progress: Arc::new(ProgressCell::default()),
             vault_dir,
             opts,
             last_marker: None,
@@ -440,8 +509,8 @@ impl Inner {
         Ok(inner)
     }
 
-    fn tick(&mut self) -> Hlc {
-        self.clock.tick(now_ms())
+    fn tick(&self) -> Hlc {
+        self.clock.lock().unwrap_or_else(|p| p.into_inner()).tick(now_ms())
     }
 
     fn device_label(&self, d: &DeviceId) -> String {
@@ -449,14 +518,6 @@ impl Inner {
             return self.device_name.clone();
         }
         self.db.device_name(d).ok().flatten().unwrap_or_else(|| format!("#{}", d.short()))
-    }
-
-    fn render(&self, q: &QuestionRow) -> Result<Question> {
-        let folder_name = match q.folder {
-            Some(f) => self.db.folder(&f)?.map(|f| f.def.name).unwrap_or_default(),
-            None => String::new(),
-        };
-        Ok(render(q, &folder_name, self.opts.lang))
     }
 
     fn head(&self, seq: u64) -> Head {
@@ -469,33 +530,12 @@ impl Inner {
         Ok(())
     }
 
-    fn push_outbox(&self, op: Op) -> Result<()> {
-        let mut v = self.outbox()?;
-        v.push(op);
-        self.db.set_meta("outbox", &serde_json::to_string(&v).expect("ops serialize"))
-    }
-
     fn outbox(&self) -> Result<Vec<Op>> {
-        Ok(match self.db.meta("outbox")? {
-            Some(s) => serde_json::from_str(&s).map_err(|e| EngineError::Damaged(format!("outbox: {e}")))?,
-            None => vec![],
-        })
+        read_outbox(&self.db)
     }
 
     fn new_question(&self, folder: Option<FolderId>, path: &str, data: QuestionData) -> Result<QuestionRow> {
-        let q = QuestionRow {
-            id: QuestionId::random(),
-            folder,
-            path: path.into(),
-            data,
-            created_ms: now_ms(),
-            state: QuestionState::Open,
-            answer: None,
-            note: None,
-        };
-        self.db.put_question(&q)?;
-        log::info!("question {} ({}) for {path}", q.id.short(), q.data.kind());
-        Ok(q)
+        new_question(&self.db, folder, path, data)
     }
 
     fn close_question(&self, mut q: QuestionRow, note: Option<String>) -> Result<()> {
@@ -522,30 +562,50 @@ impl Inner {
     // ------------------------------------------------------------------------------------------
 
     fn sync(&mut self) -> Result<SyncReport> {
+        let r = self.sync_pass();
+        self.progress.idle();
+        r
+    }
+
+    fn sync_pass(&mut self) -> Result<SyncReport> {
         let mut rep = SyncReport::default();
         self.approved_local_deletes.clear();
         self.approved_remote_deletes.clear();
         let questions_before = self.db.questions(&[QuestionState::Open])?.len();
 
+        self.progress.phase("checking", 0, 0);
         self.ingest(&mut rep)?;
 
-        let mut up = Uploader::new(self.keys.clone(), self.backend.clone(), self.opts.pack_target);
-        let mut pend = Pending { ops: self.outbox()?, ..Default::default() };
-        let has_outbox = !pend.ops.is_empty();
+        let mut up = Uploader::new(self.keys.clone(), self.backend.clone(), self.opts.pack_target, self.progress.clone());
+        let outbox = self.outbox()?;
+        let mut pend = Pending { outbox_taken: outbox.len(), ops: outbox, ..Default::default() };
         self.execute_answers(&mut up, &mut pend, &mut rep)?;
 
-        let folders = self.db.folders()?;
-        for f in folders.iter().filter(|f| !f.removed && matches!(f.state, FolderState::Active | FolderState::Unavailable)) {
-            self.scan_folder(f, &mut up, &mut pend, &mut rep)?;
+        let folders: Vec<FolderRow> =
+            self.db.folders()?.into_iter().filter(|f| !f.removed && matches!(f.state, FolderState::Active | FolderState::Unavailable)).collect();
+        let (files, bytes) = self.upload_estimate(&folders)?;
+        self.progress.phase("uploading", files, bytes);
+        let mut last_publish = Instant::now();
+        for f in &folders {
+            self.scan_folder(f, &mut up, &mut pend, &mut rep, &mut last_publish)?;
         }
+        self.publish(&mut up, &mut pend, &mut rep)?;
         rep.uploaded_bytes = up.uploaded_bytes;
-        self.commit(up, pend, has_outbox, &mut rep)?;
 
-        for f in self.db.folders()?.iter().filter(|f| !f.removed) {
+        let folders: Vec<FolderRow> = self.db.folders()?.into_iter().filter(|f| !f.removed).collect();
+        for f in &folders {
             self.process_inbox(f, &mut rep)?;
-            if f.state == FolderState::Active && f.settings.direction != Direction::UploadOnly {
-                self.materialize(f, &mut rep)?;
-            }
+        }
+        let folders: Vec<FolderRow> = self
+            .db
+            .folders()?
+            .into_iter()
+            .filter(|f| !f.removed && f.state == FolderState::Active && f.settings.direction != Direction::UploadOnly)
+            .collect();
+        let (files, bytes) = self.download_estimate(&folders)?;
+        self.progress.phase("downloading", files, bytes);
+        for f in &folders {
+            self.materialize(f, &mut rep)?;
         }
         let questions_after = self.db.questions(&[QuestionState::Open])?.len();
         rep.new_questions = questions_after.saturating_sub(questions_before);
@@ -589,7 +649,7 @@ impl Inner {
                 };
                 let seg: Segment = open_segment(&self.keys, &dev, seq, &blob)?;
                 for op in &seg.ops {
-                    self.clock.observe(op.hlc());
+                    self.clock.lock().unwrap_or_else(|p| p.into_inner()).observe(op.hlc());
                 }
                 self.db.tx(|db| {
                     for op in seg.ops {
@@ -619,7 +679,7 @@ impl Inner {
     }
 
     fn folder_row(&self, f: &FolderId) -> Result<FolderRow> {
-        self.db.folder(f)?.ok_or_else(|| EngineError::NotFound(format!("folder {f}")))
+        folder_row(&self.db, f)
     }
 
     fn execute_answer(&mut self, q: &QuestionRow, choice: &str, up: &mut Uploader, pend: &mut Pending) -> Result<()> {
@@ -803,7 +863,47 @@ impl Inner {
 
     // ----- 3. scan -----------------------------------------------------------------------------
 
-    fn scan_folder(&mut self, f: &FolderRow, up: &mut Uploader, pend: &mut Pending, rep: &mut SyncReport) -> Result<()> {
+    /// Files (and their bytes) the scan will have to read: new or changed since the last pass.
+    fn upload_estimate(&self, folders: &[FolderRow]) -> Result<(u64, u64)> {
+        let (mut files, mut bytes) = (0u64, 0u64);
+        for f in folders {
+            let Some(root) = f.local_path.as_ref() else { continue };
+            if !root.is_dir() || f.settings.direction == Direction::DownloadOnly {
+                continue;
+            }
+            let disk = scan(root, &Rules::build(root, &f.settings));
+            let rows: HashMap<String, FileRow> = self.db.files(&f.def.id)?.into_iter().map(|r| (r.path.clone(), r)).collect();
+            for (path, d) in &disk.entries {
+                if d.kind != DiskKind::File {
+                    continue;
+                }
+                if let Some(r) = rows.get(path) {
+                    if r.skip || (r.local_present && r.entry.is_some() && !r.need_download && !r.force_put && stat_matches(r, d)) {
+                        continue;
+                    }
+                }
+                files += 1;
+                bytes += d.size;
+            }
+        }
+        Ok((files, bytes))
+    }
+
+    /// Files (and bytes) waiting to be downloaded.
+    fn download_estimate(&self, folders: &[FolderRow]) -> Result<(u64, u64)> {
+        let (mut files, mut bytes) = (0u64, 0u64);
+        for f in folders {
+            for r in self.db.files(&f.def.id)? {
+                if let Some(e) = r.entry.as_ref().filter(|e| r.need_download && !r.skip && e.kind == EntryKind::File) {
+                    files += 1;
+                    bytes += e.size;
+                }
+            }
+        }
+        Ok((files, bytes))
+    }
+
+    fn scan_folder(&mut self, f: &FolderRow, up: &mut Uploader, pend: &mut Pending, rep: &mut SyncReport, last_publish: &mut Instant) -> Result<()> {
         let fid = f.def.id;
         let Some(root) = f.local_path.clone() else { return Ok(()) };
         if !root.is_dir() {
@@ -830,17 +930,24 @@ impl Inner {
             if frozen.contains_key(path) {
                 continue;
             }
+            // Publish what is ready from time to time: an interrupted upload then goes on from here.
+            if up.packs.len() >= PUBLISH_EVERY_PACKS || (!up.packs.is_empty() && last_publish.elapsed() >= PUBLISH_EVERY) {
+                self.publish(up, pend, rep)?;
+                *last_publish = Instant::now();
+            }
             let os = os_path(&root, path);
             let row = rows.get(path);
             let r = match row {
                 Some(r) if r.skip => continue,
                 Some(r) => r.clone(),
-                None => FileRow::new(fid, path.clone(), self.clock.tick(now_ms())),
+                None => FileRow::new(fid, path.clone(), self.tick()),
             };
             let known_local = r.local_present && r.entry.is_some();
             if known_local && !r.need_download && !r.force_put && stat_matches(&r, d) {
                 continue; // unchanged
             }
+            // counted in the progress estimate: report it as done whichever way it ends
+            let mut counted = (d.kind == DiskKind::File).then(|| FileProgress::new(self.progress.clone(), path, d.size));
             // Disk has content this device has not synchronized yet while a different version is known
             // (first connection, file created on two computers, local edit while a download was pending).
             let unsynced_vs_known = r.entry.is_some() && (!r.local_present || (r.need_download && !stat_matches(&r, d)));
@@ -885,6 +992,9 @@ impl Inner {
                     dir_entry(d)
                 }
                 DiskKind::File => {
+                    if let Some(c) = counted.as_mut() {
+                        c.read_by_uploader = true;
+                    }
                     let c = match up.add_file(&self.db, &os) {
                         Ok(c) => c,
                         Err(e) => {
@@ -975,10 +1085,17 @@ impl Inner {
 
     // ----- 4. commit ---------------------------------------------------------------------------
 
-    fn commit(&mut self, mut up: Uploader, pend: Pending, had_outbox: bool, rep: &mut SyncReport) -> Result<()> {
+    /// Uploads the pack being filled and publishes one journal segment with everything prepared
+    /// so far (new packs and operations); then records it in the index. Called at the end of the
+    /// scan and from time to time during a long upload.
+    fn publish(&mut self, up: &mut Uploader, pend: &mut Pending, rep: &mut SyncReport) -> Result<()> {
         up.flush()?;
-        let Pending { ops, rows, close } = pend;
-        if ops.is_empty() && up.packs.is_empty() {
+        let ops = std::mem::take(&mut pend.ops);
+        let rows = std::mem::take(&mut pend.rows);
+        let close = std::mem::take(&mut pend.close);
+        let taken = std::mem::replace(&mut pend.outbox_taken, 0);
+        let packs = std::mem::take(&mut up.packs);
+        if ops.is_empty() && packs.is_empty() {
             self.db.tx(|db| {
                 for r in &rows {
                     db.put_file(r)?;
@@ -987,16 +1104,13 @@ impl Inner {
                     q.state = QuestionState::Closed;
                     db.put_question(&q)?;
                 }
-                if had_outbox {
-                    db.set_meta("outbox", "[]")?;
-                }
-                Ok(())
+                drop_outbox(db, taken)
             })?;
             return Ok(());
         }
         let seq = self.db.meta_u64("own_seq")? + 1;
         let hlc = self.tick();
-        let mut all: Vec<Op> = up.packs.iter().map(|(p, e)| Op::Pack { pack: *p, entries: e.clone(), hlc }).collect();
+        let mut all: Vec<Op> = packs.iter().map(|(p, e)| Op::Pack { pack: *p, entries: e.clone(), hlc }).collect();
         let n_ops = ops.len();
         all.extend(ops);
         let seg = Segment { device: self.device, seq, ops: all };
@@ -1011,7 +1125,7 @@ impl Inner {
             db.set_meta("own_seq", &seq.to_string())?;
             db.set_meta("clock_wall", &clock_now.wall_ms.to_string())?;
             db.set_meta("clock_counter", &clock_now.counter.to_string())?;
-            for (p, entries) in &up.packs {
+            for (p, entries) in &packs {
                 for e in entries {
                     db.put_chunk(p, e)?;
                 }
@@ -1023,9 +1137,9 @@ impl Inner {
                 q.state = QuestionState::Closed;
                 db.put_question(&q)?;
             }
-            db.set_meta("outbox", "[]")?;
-            Ok(())
+            drop_outbox(db, taken)
         })?;
+        up.forget_published();
         rep.published_ops += n_ops;
         // our own head changed the marker; refresh it so the next poll does not re-read everything
         if let Ok(m) = self.backend.change_marker() {
@@ -1244,7 +1358,9 @@ impl Inner {
                         if disk.is_some() {
                             self.move_to_history(&fid, &r.path, &os, "replaced")?;
                         }
+                        self.progress.current(&r.path);
                         let n = self.write_entry(&e, &os)?;
+                        self.progress.file_done();
                         rep.downloaded_files += 1;
                         rep.downloaded_bytes += n;
                         set_local(&mut r, stat(&os).as_ref());
@@ -1280,7 +1396,7 @@ impl Inner {
         let parent = target.parent().ok_or_else(|| EngineError::Other("no parent".into()))?;
         fs::create_dir_all(parent)?;
         let tmp = parent.join(format!(".ufs-tmp-{:016x}", rand_u64()));
-        let n = match assemble(&self.keys, self.backend.as_ref(), &self.db, &e.chunks, &e.hash, &tmp) {
+        let n = match assemble(&self.keys, self.backend.as_ref(), &self.db, &e.chunks, &e.hash, &tmp, &self.progress) {
             Ok(n) => n,
             Err(err) => {
                 let _ = fs::remove_file(&tmp);
@@ -1341,65 +1457,144 @@ impl Inner {
         self.db.add_history(f, rel, &dest, reason, now, size)
     }
 
-    // ----- connecting a folder -----------------------------------------------------------------
+}
 
-    fn connect_folder(&self, fid: FolderId, local_path: &Path, settings: FolderSettings) -> Result<ConnectOutcome> {
-        let folder = self.folder_row(&fid)?;
-        if folder.state == FolderState::Active {
-            return Err(EngineError::Other("the folder is already connected".into()));
-        }
-        fs::create_dir_all(local_path)?;
-        let rules = Rules::build(local_path, &settings);
-        let disk = scan(local_path, &rules);
-        let rows = self.db.files(&fid)?;
-        let remote: HashMap<&str, &FileEntry> =
-            rows.iter().filter_map(|r| r.entry.as_ref().map(|e| (r.path.as_str(), e))).filter(|(_, e)| e.kind == EntryKind::File).collect();
-        let local_files: Vec<(&String, &DiskEntry)> = disk.entries.iter().filter(|(_, d)| d.kind == DiskKind::File).collect();
-        if local_files.is_empty() || remote.is_empty() {
-            self.db.set_folder_local(&fid, Some(local_path), FolderState::Active, &settings)?;
-            self.db.mark_missing_for_download(&fid)?;
-            return Ok(ConnectOutcome::Connected);
-        }
-        let mut s = CompareStats {
-            local_files: local_files.len(),
-            local_bytes: local_files.iter().map(|(_, d)| d.size).sum(),
-            remote_files: remote.len(),
-            remote_bytes: remote.values().map(|e| e.size).sum(),
-            ..Default::default()
-        };
-        for (p, d) in &local_files {
-            match remote.get(p.as_str()) {
-                Some(e) => {
-                    let same = e.size == d.size && hash_file(&self.keys, &os_path(local_path, p))? == e.hash;
-                    if same {
-                        s.same += 1;
-                    } else {
-                        s.different += 1;
-                        if s.different_paths.len() < LIST_CAP {
-                            s.different_paths.push((*p).clone());
-                        }
-                    }
-                }
-                None => {
-                    s.only_local += 1;
-                    if s.only_local_paths.len() < LIST_CAP {
-                        s.only_local_paths.push((*p).clone());
-                    }
-                }
-            }
-        }
-        for p in remote.keys() {
-            if !disk.entries.contains_key(*p) {
-                s.only_remote += 1;
-                if s.only_remote_paths.len() < LIST_CAP {
-                    s.only_remote_paths.push(p.to_string());
-                }
-            }
-        }
-        self.db.set_folder_local(&fid, Some(local_path), FolderState::AwaitingFirstConnect, &settings)?;
-        let q = self.new_question(Some(fid), "", QuestionData::FirstConnect { local_path: local_path.display().to_string(), stats: s })?;
-        Ok(ConnectOutcome::NeedsAnswer { question: q.id })
+// =============================================================================================
+// shared by the pass and the quick commands (each with its own index connection)
+// =============================================================================================
+
+fn read_outbox(db: &Db) -> Result<Vec<Op>> {
+    Ok(match db.meta("outbox")? {
+        Some(s) => serde_json::from_str(&s).map_err(|e| EngineError::Damaged(format!("outbox: {e}")))?,
+        None => vec![],
+    })
+}
+
+/// Adds an operation to publish with the next segment (call inside a transaction).
+fn push_outbox(db: &Db, op: Op) -> Result<()> {
+    let mut v = read_outbox(db)?;
+    v.push(op);
+    db.set_meta("outbox", &serde_json::to_string(&v).expect("ops serialize"))
+}
+
+/// Removes the first `n` operations (published); ones added meanwhile stay.
+fn drop_outbox(db: &Db, n: usize) -> Result<()> {
+    if n == 0 {
+        return Ok(());
     }
+    let mut v = read_outbox(db)?;
+    v.drain(..n.min(v.len()));
+    db.set_meta("outbox", &serde_json::to_string(&v).expect("ops serialize"))
+}
+
+fn new_question(db: &Db, folder: Option<FolderId>, path: &str, data: QuestionData) -> Result<QuestionRow> {
+    let q = QuestionRow {
+        id: QuestionId::random(),
+        folder,
+        path: path.into(),
+        data,
+        created_ms: now_ms(),
+        state: QuestionState::Open,
+        answer: None,
+        note: None,
+    };
+    db.put_question(&q)?;
+    log::info!("question {} ({}) for {path}", q.id.short(), q.data.kind());
+    Ok(q)
+}
+
+fn render_question(db: &Db, q: &QuestionRow, lang: crate::Lang) -> Result<Question> {
+    let folder_name = match q.folder {
+        Some(f) => db.folder(&f)?.map(|f| f.def.name).unwrap_or_default(),
+        None => String::new(),
+    };
+    Ok(render(q, &folder_name, lang))
+}
+
+fn folder_row(db: &Db, f: &FolderId) -> Result<FolderRow> {
+    db.folder(f)?.ok_or_else(|| EngineError::NotFound(format!("folder {f}")))
+}
+
+/// Progress of one file of the scan: reported as done when dropped (whichever way it ended).
+struct FileProgress {
+    progress: Arc<ProgressCell>,
+    size: u64,
+    /// The uploader reads it and counts its bytes itself.
+    read_by_uploader: bool,
+}
+
+impl FileProgress {
+    fn new(progress: Arc<ProgressCell>, path: &str, size: u64) -> Self {
+        progress.current(path);
+        FileProgress { progress, size, read_by_uploader: false }
+    }
+}
+
+impl Drop for FileProgress {
+    fn drop(&mut self) {
+        if !self.read_by_uploader {
+            self.progress.processed(self.size);
+        }
+        self.progress.file_done();
+    }
+}
+
+fn connect_folder(db: &Db, keys: &Keys, fid: FolderId, local_path: &Path, settings: FolderSettings) -> Result<ConnectOutcome> {
+    let folder = folder_row(db, &fid)?;
+    if folder.state == FolderState::Active {
+        return Err(EngineError::Other("the folder is already connected".into()));
+    }
+    fs::create_dir_all(local_path)?;
+    let rules = Rules::build(local_path, &settings);
+    let disk = scan(local_path, &rules);
+    let rows = db.files(&fid)?;
+    let remote: HashMap<&str, &FileEntry> =
+        rows.iter().filter_map(|r| r.entry.as_ref().map(|e| (r.path.as_str(), e))).filter(|(_, e)| e.kind == EntryKind::File).collect();
+    let local_files: Vec<(&String, &DiskEntry)> = disk.entries.iter().filter(|(_, d)| d.kind == DiskKind::File).collect();
+    if local_files.is_empty() || remote.is_empty() {
+        db.set_folder_local(&fid, Some(local_path), FolderState::Active, &settings)?;
+        db.mark_missing_for_download(&fid)?;
+        return Ok(ConnectOutcome::Connected);
+    }
+    let mut s = CompareStats {
+        local_files: local_files.len(),
+        local_bytes: local_files.iter().map(|(_, d)| d.size).sum(),
+        remote_files: remote.len(),
+        remote_bytes: remote.values().map(|e| e.size).sum(),
+        ..Default::default()
+    };
+    for (p, d) in &local_files {
+        match remote.get(p.as_str()) {
+            Some(e) => {
+                let same = e.size == d.size && hash_file(keys, &os_path(local_path, p))? == e.hash;
+                if same {
+                    s.same += 1;
+                } else {
+                    s.different += 1;
+                    if s.different_paths.len() < LIST_CAP {
+                        s.different_paths.push((*p).clone());
+                    }
+                }
+            }
+            None => {
+                s.only_local += 1;
+                if s.only_local_paths.len() < LIST_CAP {
+                    s.only_local_paths.push((*p).clone());
+                }
+            }
+        }
+    }
+    for p in remote.keys() {
+        if !disk.entries.contains_key(*p) {
+            s.only_remote += 1;
+            if s.only_remote_paths.len() < LIST_CAP {
+                s.only_remote_paths.push(p.to_string());
+            }
+        }
+    }
+    db.set_folder_local(&fid, Some(local_path), FolderState::AwaitingFirstConnect, &settings)?;
+    let q = new_question(db, Some(fid), "", QuestionData::FirstConnect { local_path: local_path.display().to_string(), stats: s })?;
+    Ok(ConnectOutcome::NeedsAnswer { question: q.id })
 }
 
 /// Records one remote operation in the index (inside the ingest transaction).

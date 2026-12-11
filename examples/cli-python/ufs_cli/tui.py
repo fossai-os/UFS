@@ -12,7 +12,7 @@ from typing import Optional
 from ufs import UfsError
 
 from .backend import Backend
-from .cli import (CliError, answer_interactively, ask, format_folders, format_question, format_report,
+from .cli import (CliError, answer_interactively, ask, format_folders, format_progress, format_question, format_report,
                   format_status, history_reason, human_size, open_questions, short, table, when)
 from .i18n import t
 
@@ -87,6 +87,7 @@ class Tui:
         self.vaults: list[dict] = []
         self.paused = False
         self.message = ""
+        self.progress: dict = {}
 
     def on_event(self, ev) -> None:
         name = next((v["name"] for v in self.vaults if v["vault"] == ev.vault), short(ev.vault or ""))
@@ -97,6 +98,10 @@ class Tui:
                 line = format_report(name, {"ok": True, "report": rep})
         elif ev.name == "sync.failed":
             line = format_report(name, {"ok": False, "error": (ev.data or {}).get("error")})
+        elif ev.name == "sync.progress":
+            self.progress[ev.vault] = format_progress(ev.data, long=True)
+            if (ev.data or {}).get("phase") == "idle":
+                self.progress.pop(ev.vault, None)
         elif ev.name in ("vault.opened", "vault.removed", "folders.changed"):
             line = f"{ev.name} {name}"
         if line:
@@ -117,6 +122,10 @@ class Tui:
         if self.paused:
             out += [f"{YELLOW}{t('tui_paused_all')}{RESET}", ""]
         out += [format_status(self.vaults), ""]
+        for v in self.vaults:
+            line = self.progress.get(v["vault"]) if v.get("syncing") else None
+            if line:
+                out += [f"{BOLD}{v['name']}{RESET}: {line}", ""]
         waiting = sum(v.get("open_questions", 0) for v in self.vaults)
         if waiting:
             out += [f"{YELLOW}{BOLD}{t('tui_questions_waiting', waiting)}{RESET}", ""]

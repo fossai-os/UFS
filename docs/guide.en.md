@@ -231,8 +231,10 @@ The full address of a folder on the WebDAV server, login and password.
    data**.
 6. Choose the folders to synchronize ([section 6](#6-which-folders-to-synchronize)).
 
-That is all. The first upload may take a while (depends on size and internet speed); progress is
-shown in the main window.
+That is all. The first upload may take a while (depends on size and internet speed); the main
+window shows it in percent, and the tray icon tooltip shows the overall percentage. The upload can
+be interrupted (shut the computer down, close the app): what was sent is kept, and UFS continues
+from there next time.
 
 ## 6. Which folders to synchronize
 

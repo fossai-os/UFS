@@ -127,6 +127,99 @@ pub struct SyncReport {
     pub errors: Vec<String>,
     /// `true` if nothing changed anywhere.
     pub idle: bool,
+    /// `true` if an answer was recorded while a pass was running; the running pass (or the
+    /// next one) carries it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
+}
+
+/// Where a running synchronization pass is. `bytes_done / bytes_total` is the share of the
+/// current phase; files are counted when they are finished.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncProgress {
+    /// `checking` (reading what other computers changed), `uploading`, `downloading` or `idle`.
+    pub phase: String,
+    pub files_total: u64,
+    pub files_done: u64,
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+    /// Path (inside its folder) of the file being processed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+}
+
+/// Shared between the pass (writer) and the API (reader, notification hook).
+pub struct ProgressCell {
+    state: std::sync::Mutex<(SyncProgress, u64, u64)>, // progress, processed bytes, bytes not sent yet
+    hook: std::sync::Mutex<Option<std::sync::Arc<dyn Fn(&SyncProgress) + Send + Sync>>>,
+    last: std::sync::Mutex<std::time::Instant>,
+}
+
+impl Default for ProgressCell {
+    fn default() -> Self {
+        ProgressCell {
+            state: std::sync::Mutex::new((SyncProgress { phase: "idle".into(), ..Default::default() }, 0, 0)),
+            hook: std::sync::Mutex::new(None),
+            last: std::sync::Mutex::new(std::time::Instant::now()),
+        }
+    }
+}
+
+impl ProgressCell {
+    pub fn set_hook(&self, hook: Option<std::sync::Arc<dyn Fn(&SyncProgress) + Send + Sync>>) {
+        *self.hook.lock().unwrap_or_else(|p| p.into_inner()) = hook;
+    }
+
+    pub fn get(&self) -> SyncProgress {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).0.clone()
+    }
+
+    fn update(&self, force: bool, f: impl FnOnce(&mut (SyncProgress, u64, u64))) {
+        let snapshot = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            f(&mut st);
+            st.0.bytes_done = st.1.saturating_sub(st.2).min(st.0.bytes_total.max(st.1));
+            st.0.clone()
+        };
+        {
+            let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+            if !force && last.elapsed() < std::time::Duration::from_millis(300) {
+                return;
+            }
+            *last = std::time::Instant::now();
+        }
+        let hook = self.hook.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(h) = hook {
+            h(&snapshot);
+        }
+    }
+
+    /// Starts a phase with known totals.
+    pub fn phase(&self, phase: &str, files_total: u64, bytes_total: u64) {
+        self.update(true, |st| *st = (SyncProgress { phase: phase.into(), files_total, bytes_total, ..Default::default() }, 0, 0));
+    }
+
+    pub fn current(&self, path: &str) {
+        self.update(false, |st| st.0.current = Some(path.to_string()));
+    }
+
+    /// `n` more bytes of file content were read (and either found in the storage or queued).
+    pub fn processed(&self, n: u64) {
+        self.update(false, |st| st.1 += n);
+    }
+
+    /// How many of the processed bytes are not in the storage yet (queued or being sent).
+    pub fn unsent(&self, n: u64) {
+        self.update(false, |st| st.2 = n);
+    }
+
+    pub fn file_done(&self) {
+        self.update(false, |st| st.0.files_done += 1);
+    }
+
+    pub fn idle(&self) {
+        self.update(true, |st| *st = (SyncProgress { phase: "idle".into(), ..Default::default() }, 0, 0));
+    }
 }
 
 pub fn now_ms() -> u64 {

@@ -500,3 +500,162 @@ fn local_folder_backend_works_end_to_end() {
     assert!(b.sync_now().unwrap().errors.is_empty());
     assert_eq!(read(&root_b.join("x/y.txt")), "через флешку");
 }
+
+/// A storage that answers slowly, like a throttled cloud (Yandex Disk over WebDAV).
+struct Slow(MemoryBackend, std::time::Duration);
+
+impl Backend for Slow {
+    fn kind(&self) -> &'static str {
+        "slow"
+    }
+    fn describe(&self) -> String {
+        "slow memory".into()
+    }
+    fn get(&self, path: &str) -> ufs_backends::Result<Option<Vec<u8>>> {
+        self.0.get(path)
+    }
+    fn list(&self, prefix: &str) -> ufs_backends::Result<Vec<ufs_backends::ObjectInfo>> {
+        self.0.list(prefix)
+    }
+    fn apply(&self, changes: Vec<ufs_backends::Change>) -> ufs_backends::Result<()> {
+        std::thread::sleep(self.1);
+        self.0.apply(changes)
+    }
+}
+
+#[test]
+fn long_upload_does_not_block_commands_and_is_published_in_parts() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    let storage = MemoryBackend::new();
+    let base = base_dir("slow");
+    let root = base.join("Desktop");
+    fs::create_dir_all(&root).unwrap();
+    for i in 0..12 {
+        let data: Vec<u8> = (0..100_000).map(|_| rand::random::<u8>()).collect();
+        fs::write(root.join(format!("f{i}.bin")), data).unwrap();
+    }
+    // tiny packs: one file per pack, so the pass publishes in parts
+    let opts = EngineOptions { pack_target: 64 * 1024, ..Default::default() };
+    let (engine, _) = Engine::create(
+        Arc::new(Slow(storage.clone(), Duration::from_millis(150))),
+        &base.join("data"),
+        CreateOptions { vault_name: "V".into(), password: "пароль".into(), device_name: "A".into(), kdf: KdfParams::TEST },
+        opts,
+    )
+    .unwrap();
+    let engine = Arc::new(engine);
+    engine.add_folder("Рабочий стол", Some(KnownFolder::Desktop), &root, FolderSettings::default()).unwrap();
+    let events: Arc<Mutex<Vec<ufs_engine::SyncProgress>>> = Arc::default();
+    let ev = events.clone();
+    engine.set_progress_hook(Some(Arc::new(move |p: &ufs_engine::SyncProgress| ev.lock().unwrap().push(p.clone()))));
+
+    let e2 = engine.clone();
+    let pass = std::thread::spawn(move || e2.sync_now());
+    let t = Instant::now();
+    while engine.progress().phase != "uploading" {
+        assert!(t.elapsed() < Duration::from_secs(10), "the pass did not start uploading");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+
+    // While the pass uploads, quick commands answer at once.
+    let t0 = Instant::now();
+    let docs = base.join("Docs");
+    engine.add_folder("Документы", None, &docs, FolderSettings::default()).unwrap();
+    assert_eq!(engine.folders().unwrap().len(), 2);
+    engine.questions().unwrap();
+    engine.history(None, None).unwrap();
+    assert!(t0.elapsed() < Duration::from_millis(500), "commands waited for the pass: {:?}", t0.elapsed());
+    let p = engine.progress();
+    assert_eq!(p.phase, "uploading");
+    assert_eq!((p.files_total, p.bytes_total), (12, 1_200_000));
+
+    let rep = pass.join().unwrap().unwrap();
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.uploaded_files, 12);
+    assert_eq!(engine.progress().phase, "idle");
+    // published in parts: an interrupted upload would keep what was already sent
+    let segments = storage.list("devices/").unwrap().into_iter().filter(|o| o.path.contains("/log/")).count();
+    assert!(segments >= 3, "segments: {segments}");
+    {
+        let ev = events.lock().unwrap();
+        let up: Vec<_> = ev.iter().filter(|p| p.phase == "uploading").collect();
+        assert!(up.len() >= 3, "progress events: {}", up.len());
+        assert!(up.windows(2).all(|w| w[1].bytes_done >= w[0].bytes_done || w[1].files_done > w[0].files_done));
+        assert!(up.last().unwrap().bytes_done > 0);
+    }
+
+    // the folder added during the pass goes out with the next one
+    engine.sync_now().unwrap();
+    let b = join(&storage, "B");
+    b.engine.sync_now().unwrap();
+    let names: Vec<String> = b.engine.folders().unwrap().into_iter().map(|f| f.name).collect();
+    assert!(names.contains(&"Документы".to_string()) && names.contains(&"Рабочий стол".to_string()), "{names:?}");
+}
+
+#[test]
+fn answer_during_a_pass_is_carried_out_by_the_next_one() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    /// Memory storage whose writes take `delay` ms.
+    struct Delayed(MemoryBackend, Arc<AtomicU64>);
+    impl Backend for Delayed {
+        fn kind(&self) -> &'static str {
+            "delayed"
+        }
+        fn describe(&self) -> String {
+            "delayed memory".into()
+        }
+        fn get(&self, path: &str) -> ufs_backends::Result<Option<Vec<u8>>> {
+            self.0.get(path)
+        }
+        fn list(&self, prefix: &str) -> ufs_backends::Result<Vec<ufs_backends::ObjectInfo>> {
+            self.0.list(prefix)
+        }
+        fn apply(&self, changes: Vec<ufs_backends::Change>) -> ufs_backends::Result<()> {
+            std::thread::sleep(Duration::from_millis(self.1.load(Ordering::SeqCst)));
+            self.0.apply(changes)
+        }
+    }
+
+    let storage = MemoryBackend::new();
+    let (a, fid) = create(&storage, "A");
+    write(&a.root.join("x.txt"), "a");
+    sync(&a);
+    let delay = Arc::new(AtomicU64::new(0));
+    let base = base_dir("B");
+    let b = Pc {
+        engine: Engine::open(Arc::new(Delayed(storage.clone(), delay.clone())), &base.join("data"), Secret::Password("пароль".into()), "B", EngineOptions::default())
+            .unwrap(),
+        root: base.join("Desktop"),
+    };
+    connect(&b, fid);
+    sync(&b);
+    write(&a.root.join("x.txt"), "from A");
+    write(&b.root.join("x.txt"), "from B");
+    sync(&a);
+    sync(&b);
+    let q = b.engine.questions().unwrap().into_iter().next().expect("a conflict question");
+
+    // a slow pass is running on B (it publishes a new file)
+    write(&b.root.join("y.txt"), "y");
+    delay.store(800, Ordering::SeqCst);
+    let b = Arc::new(b);
+    let b2 = b.clone();
+    let pass = std::thread::spawn(move || b2.engine.sync_now());
+    while b.engine.progress().phase == "idle" {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let rep = b.engine.answer(q.id, "keep_both", false).unwrap();
+    assert!(rep.deferred, "the answer must not wait for the running pass");
+    pass.join().unwrap().unwrap();
+    delay.store(0, Ordering::SeqCst);
+
+    // the next pass carries the answer out
+    sync(&b);
+    assert!(b.engine.questions().unwrap().is_empty());
+    let names: Vec<String> = fs::read_dir(&b.root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 3, "{names:?}"); // x.txt, its copy, y.txt
+}

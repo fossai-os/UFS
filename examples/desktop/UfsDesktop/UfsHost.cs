@@ -49,10 +49,46 @@ public partial class VaultVm : ObservableObject
     [ObservableProperty] private string? _problem;
     [ObservableProperty] private string _syncInfo = "";
     [ObservableProperty] private bool _syncing;
+    /// <summary>Share of the current phase of a pass, 0–100 (when the totals are known).</summary>
+    [ObservableProperty] private double _percent;
+    [ObservableProperty] private bool _percentKnown;
+    [ObservableProperty] private string _progressText = "";
     public ObservableCollection<FolderVm> Folders { get; } = new();
     public bool Locked => !Open;
 
     public void Touch() => OnPropertyChanged(nameof(Locked));
+
+    /// <summary>Shows a `sync.progress` event: "Отправка: 56,5% — 1,2 ГБ из 2,1 ГБ · 340 из 600 файлов".</summary>
+    public void ShowProgress(JsonNode? p)
+    {
+        var phase = (string?)p?["phase"] ?? "idle";
+        if (phase == "idle")
+        {
+            PercentKnown = false;
+            ProgressText = "";
+            return;
+        }
+        long Num(string k) => (long?)p?[k] ?? 0;
+        long bytesTotal = Num("bytes_total"), bytesDone = Num("bytes_done"), filesTotal = Num("files_total"), filesDone = Num("files_done");
+        var label = phase switch
+        {
+            "uploading" => Loc.T("Отправка", "Uploading"),
+            "downloading" => Loc.T("Получение", "Downloading"),
+            _ => Loc.T("Проверка изменений", "Checking for changes"),
+        };
+        PercentKnown = bytesTotal > 0 || filesTotal > 0;
+        if (!PercentKnown)
+        {
+            ProgressText = label + "…";
+            return;
+        }
+        Percent = Math.Clamp(bytesTotal > 0 ? bytesDone * 100.0 / bytesTotal : filesDone * 100.0 / filesTotal, 0, 100);
+        var text = $"{label}: {Percent.ToString("0.0", System.Globalization.CultureInfo.CurrentCulture)}%";
+        if (bytesTotal > 0) text += $" — {Loc.Size(Math.Min(bytesDone, bytesTotal))} {Loc.T("из", "of")} {Loc.Size(bytesTotal)}";
+        if (filesTotal > 0) text += $" · {filesDone} {Loc.T("из", "of")} {filesTotal} {Loc.T("файлов", "files")}";
+        if ((string?)p?["current"] is { Length: > 0 } cur) text += "\n" + cur;
+        ProgressText = text;
+    }
 }
 
 /// <summary>Owns the UFS core for the whole application and keeps the view models up to date.</summary>
@@ -102,6 +138,17 @@ public sealed partial class UfsHost : ObservableObject
             case "sync.started":
                 SetSyncing(e.Vault, true);
                 break;
+            case "sync.progress":
+                // also covers a pass that started before this window subscribed to events
+                foreach (var v in Vaults)
+                    if (v.Id == e.Vault)
+                    {
+                        v.Syncing = (string?)e.Data?["phase"] is { } ph && ph != "idle";
+                        v.ShowProgress(e.Data);
+                    }
+                Syncing = Vaults.Any(v => v.Syncing);
+                UpdateStatus();
+                break;
             case "sync.finished":
                 SetSyncing(e.Vault, false);
                 LastError = null;
@@ -121,7 +168,11 @@ public sealed partial class UfsHost : ObservableObject
     private void SetSyncing(string? vault, bool on)
     {
         foreach (var v in Vaults)
-            if (v.Id == vault) v.Syncing = on;
+            if (v.Id == vault)
+            {
+                v.Syncing = on;
+                if (!on) v.ShowProgress(null);
+            }
         Syncing = Vaults.Any(v => v.Syncing);
         UpdateStatus();
     }
@@ -174,6 +225,8 @@ public sealed partial class UfsHost : ObservableObject
             vm.Problem = (string?)n["open_error"]?["message"] ?? (string?)n["last_error"]?["message"];
             var last = (long?)n["last_sync_ms"] ?? 0;
             vm.SyncInfo = Loc.T("Последняя синхронизация: ", "Last sync: ") + Loc.Ago(last);
+            vm.Syncing = (bool?)n["syncing"] ?? false;
+            vm.ShowProgress(vm.Syncing ? n["progress"] : null);
             questions += (int?)n["open_questions"] ?? 0;
             if (!vm.Open)
             {
@@ -213,7 +266,9 @@ public sealed partial class UfsHost : ObservableObject
     private void UpdateStatus()
     {
         StatusText = Paused ? Loc.T("Синхронизация на паузе", "Synchronization paused")
-            : Syncing ? Loc.T("Синхронизация…", "Synchronizing…")
+            : Syncing ? Loc.T("Синхронизация", "Synchronizing")
+                + (Vaults.FirstOrDefault(v => v.Syncing && v.PercentKnown) is { } pv
+                    ? ": " + pv.Percent.ToString("0.0", System.Globalization.CultureInfo.CurrentCulture) + "%" : "…")
             : OpenQuestions > 0 ? Loc.T($"Нужен ваш ответ: {OpenQuestions}", $"Your answer is needed: {OpenQuestions}")
             : LastError != null ? Loc.T("Ошибка: ", "Error: ") + LastError
             : Vaults.Count == 0 ? Loc.T("Хранилище ещё не подключено", "No storage connected yet")

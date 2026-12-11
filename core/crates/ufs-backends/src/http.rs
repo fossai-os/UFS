@@ -1,8 +1,45 @@
 //! Small blocking HTTP layer shared by the cloud backends: retries, Retry-After, error mapping.
 
 use crate::{BackendError, Result};
+use std::cell::RefCell;
 use std::io::Read;
 use std::time::Duration;
+
+type SendHook = Box<dyn FnMut(u64, u64)>;
+
+thread_local! {
+    static SEND_PROGRESS: RefCell<Option<SendHook>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`; while it runs, `hook(sent, total)` is called as request bodies of this thread are
+/// sent (bodies of 256 KiB and more). A retried request starts again from 0.
+pub fn with_send_progress<T>(hook: impl FnMut(u64, u64) + 'static, f: impl FnOnce() -> T) -> T {
+    let prev = SEND_PROGRESS.with(|p| p.replace(Some(Box::new(hook))));
+    let r = f();
+    SEND_PROGRESS.with(|p| *p.borrow_mut() = prev);
+    r
+}
+
+/// Request body that reports how much of it has been sent.
+struct Counting<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl Read for Counting<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(64 * 1024).min(self.data.len() - self.pos);
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        let (sent, total) = (self.pos as u64, self.data.len() as u64);
+        SEND_PROGRESS.with(|p| {
+            if let Some(h) = p.borrow_mut().as_mut() {
+                h(sent, total);
+            }
+        });
+        Ok(n)
+    }
+}
 
 pub const USER_AGENT: &str = concat!("UFS/", env!("CARGO_PKG_VERSION"), " (+https://github.com/fossai-os/UFS)");
 
@@ -114,7 +151,11 @@ impl Http {
         for (k, v) in headers {
             req = req.set(k, v);
         }
+        let watched = SEND_PROGRESS.with(|p| p.borrow().is_some());
         let res = match body {
+            Some(b) if watched && b.len() >= 256 * 1024 => {
+                req.set("Content-Length", &b.len().to_string()).send(Counting { data: b, pos: 0 })
+            }
             Some(b) => req.send_bytes(b),
             None => req.call(),
         };

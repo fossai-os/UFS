@@ -13,7 +13,7 @@ pub mod scan;
 pub mod settings;
 
 pub use engine::{ConnectOutcome, CreateOptions, Engine, FolderInfo, Secret};
-pub use model::{FolderState, SyncReport};
+pub use model::{FolderState, ProgressCell, SyncProgress, SyncReport};
 pub use questions::{Choice, Question, QuestionData, QuestionState};
 pub use settings::{Direction, EngineOptions, FolderSettings, Lang};
 

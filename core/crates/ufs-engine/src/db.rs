@@ -70,6 +70,8 @@ pub struct HistoryRow {
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let conn = Connection::open(path)?;
+        // The pass and the quick commands use separate connections: wait for each other briefly.
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Db { conn })

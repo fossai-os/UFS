@@ -96,7 +96,7 @@ ufs_shutdown(h);
 | `vault.create` | `{storage, name, password, device_name?}` | `{vault, recovery_phrase}`: **24 слова показать пользователю и попросить записать** |
 | `vault.open` | `{storage, password \| recovery_phrase, device_name?}` | `{vault, name}`: подключить существующее хранилище (второй компьютер) |
 | `vault.unlock` | `{vault, password \| recovery_phrase}` | — : если ключ на этом компьютере потерян |
-| `vault.list` | — | `[{vault, name, kind, storage, open, open_error, folders, open_questions, syncing, last_sync_ms, last_report, last_error, …}]` |
+| `vault.list` | — | `[{vault, name, kind, storage, open, open_error, folders, open_questions, syncing, progress, last_sync_ms, last_report, last_error, …}]`; `progress` — как в событии `sync.progress`, пока идёт синхронизация, иначе `null` |
 | `vault.get` | `{vault}` | один элемент из `vault.list` |
 | `vault.set_storage` | `{vault, storage}` | — : новые данные доступа (новый токен, пароль приложения, сервер переехал). Сохраняются, только если по ним открывается это же хранилище; иначе ошибка, старые остаются |
 | `vault.forget` | `{vault}` | — : отключить этот компьютер (данные в облаке не трогаются) |
@@ -136,7 +136,7 @@ UFS сам не решает конфликты. Все спорные случ�
 |---|---|---|
 | `questions.list` | `{vault?}` | `[{id, vault, kind, title, explanation, choices: [{id, label, description}], data, …}]` |
 | `questions.get` | `{vault, question}` | один вопрос |
-| `questions.answer` | `{vault, question, choice, apply_to_similar?}` | отчёт о выполнении |
+| `questions.answer` | `{vault, question, choice, apply_to_similar?}` | отчёт о выполнении; если в этот момент идёт синхронизация, ответ записывается, `deferred: true`, и его выполнит следующий проход (он запускается сам сразу после текущего) |
 
 Виды вопросов (`kind`) и варианты ответа:
 
@@ -163,6 +163,7 @@ UFS сам не решает конфликты. Все спорные случ�
 | `folders.changed` | — |
 | `sync.running` | `{running}` |
 | `sync.started` | — |
+| `sync.progress` | `{phase, files_total, files_done, bytes_total, bytes_done, current?}`: ход прохода, не чаще ~3 раз в секунду. `phase`: `checking` (чтение изменений других компьютеров), `uploading`, `downloading`, `idle` (проход закончен). Доля этапа — `bytes_done / bytes_total` (или по файлам, если байтов нет); при отправке байты считаются по мере передачи по сети |
 | `sync.finished` | `{report: {uploaded_files, uploaded_bytes, downloaded_files, downloaded_bytes, deleted_local, new_questions, errors, idle, …}}` |
 | `sync.failed` | `{error: {code, message}}` |
 | `questions.changed` | `{open}`: число открытых вопросов изменилось; клиент показывает уведомление |
