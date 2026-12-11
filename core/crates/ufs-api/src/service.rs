@@ -124,6 +124,8 @@ pub(crate) struct Runtime {
     pub last_error: Option<ApiError>,
     pub folders: usize,
     pub open_questions: usize,
+    /// When old versions were last removed from the history (once a day).
+    pub last_prune_ms: u64,
 }
 
 impl Runtime {
@@ -141,6 +143,7 @@ impl Runtime {
             last_error: None,
             folders: 0,
             open_questions: 0,
+            last_prune_ms: 0,
         }
     }
 }
@@ -312,6 +315,12 @@ struct OpenArgs {
     secret: SecretArgs,
     #[serde(default)]
     device_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SetStorageArgs {
+    vault: VaultId,
+    storage: StorageSpec,
 }
 
 #[derive(Deserialize)]
@@ -572,6 +581,11 @@ impl Service {
                 let u: UnlockArgs = args(a)?;
                 self.unlock(u.vault, u.secret.secret()?)?;
                 Ok(json!({ "vault": u.vault }))
+            }
+            "vault.set_storage" => {
+                let a: SetStorageArgs = args(a)?;
+                self.set_storage(a.vault, a.storage)?;
+                Ok(json!({ "vault": a.vault }))
             }
             "vault.list" => Ok(Value::Array(self.shared.lock().slots.values().map(slot_json).collect())),
             "vault.get" => {
@@ -890,6 +904,50 @@ impl Service {
             }
         }
         r
+    }
+
+    /// Replaces the access data of a connected vault (new token, new app password, moved server).
+    /// The new description is kept only if it opens the same vault; otherwise nothing changes.
+    fn set_storage(&self, vault: VaultId, spec: StorageSpec) -> ApiResult<()> {
+        let old = self.storage_spec(vault)?;
+        let master = self
+            .shared
+            .secrets
+            .get(&secret_key(vault, "master"))?
+            .and_then(|h| hex::decode(h).ok())
+            .and_then(|b| Key::from_slice(&b))
+            .ok_or_else(|| ApiError::new(codes::LOCKED, "the vault is locked: enter the password first (vault.unlock)"))?;
+        // Stop using the old connection; wait for a running synchronization to finish.
+        let deadline = now_ms() + 120_000;
+        loop {
+            {
+                let mut st = self.shared.lock();
+                let s = st.slots.get_mut(&vault).ok_or_else(|| ApiError::not_found("no such vault on this computer"))?;
+                if !s.rt.syncing {
+                    s.engine = None;
+                    s._lock = None;
+                    break;
+                }
+            }
+            if now_ms() > deadline {
+                return Err(ApiError::new(codes::IN_USE, "synchronization is still running, try again later"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        self.shared.secrets.set(&secret_key(vault, "storage"), &serde_json::to_string(&spec)?)?;
+        match self.open_registered(vault, Secret::MasterKey(master.clone())) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.shared.secrets.set(&secret_key(vault, "storage"), &serde_json::to_string(&old)?)?;
+                let _ = self.open_registered(vault, Secret::MasterKey(master));
+                if let Some(s) = self.shared.lock().slots.get_mut(&vault) {
+                    if s.engine.is_none() {
+                        s.open_error = Some(e.clone());
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 
     fn unlock(&self, vault: VaultId, secret: Secret) -> ApiResult<()> {

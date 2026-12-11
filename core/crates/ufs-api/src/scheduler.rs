@@ -124,6 +124,8 @@ enum Job {
     Poll,
 }
 
+const PRUNE_EVERY_MS: u64 = 24 * 3600 * 1000;
+
 /// Runs one pass of a vault (also used by the `sync.now` command).
 /// `full = false` first asks the storage whether anything changed.
 pub(crate) fn run_sync(shared: &Arc<Shared>, vault: VaultId, full: bool) -> ApiResult<SyncReport> {
@@ -180,6 +182,24 @@ pub(crate) fn run_sync(shared: &Arc<Shared>, vault: VaultId, full: bool) -> ApiR
             }
         }
     };
+    // Old versions are kept for the history period; remove expired ones once a day.
+    if out.is_ok() {
+        let due = {
+            let mut st = shared.lock();
+            match st.slots.get_mut(&vault) {
+                Some(s) if now >= s.rt.last_prune_ms + PRUNE_EVERY_MS => {
+                    s.rt.last_prune_ms = now;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if due {
+            if let Err(e) = engine.prune_history() {
+                log::info!("history cleanup of {vault:?} failed: {e}");
+            }
+        }
+    }
     match &out {
         Ok(Some(r)) => {
             shared.emit("sync.finished", Some(vault), json!({ "report": r }));

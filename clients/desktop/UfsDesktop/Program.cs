@@ -25,7 +25,7 @@ internal static class Program
         AppBuilder.Configure<App>().UsePlatformDetect().WithInterFont().LogToTrace();
 }
 
-/// <summary>A second start shows the window of the running copy.</summary>
+/// <summary>A second start shows the window of the running copy (named pipe: works on Windows, macOS and Linux).</summary>
 internal static class SingleInstance
 {
     private static string Name => "UFS-Desktop-Show-" + Environment.UserName;
@@ -34,23 +34,34 @@ internal static class SingleInstance
     {
         try
         {
-            if (EventWaitHandle.TryOpenExisting(Name, out var ev)) ev.Set();
+            using var c = new System.IO.Pipes.NamedPipeClientStream(".", Name, System.IO.Pipes.PipeDirection.Out);
+            c.Connect(2000);
+            c.WriteByte(1);
         }
         catch
         {
-            // ignore
+            // the first copy is closing or not listening yet
         }
     }
 
     public static void Listen(Action onShow)
     {
-        var ev = new EventWaitHandle(false, EventResetMode.AutoReset, Name);
         var t = new Thread(() =>
         {
             while (true)
             {
-                ev.WaitOne();
-                onShow();
+                try
+                {
+                    using var s = new System.IO.Pipes.NamedPipeServerStream(Name, System.IO.Pipes.PipeDirection.In, 1,
+                        System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.CurrentUserOnly);
+                    s.WaitForConnection();
+                    s.ReadByte();
+                    onShow();
+                }
+                catch
+                {
+                    Thread.Sleep(1000);
+                }
             }
         }) { IsBackground = true, Name = "ufs-show" };
         t.Start();

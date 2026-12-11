@@ -44,6 +44,8 @@ MESSAGES = {
     "confirm_forget": ("Отключить этот компьютер от «{0}»? Введите yes / да: ",
                        "Disconnect this computer from \"{0}\"? Type yes: "),
     "cancelled": ("Отменено.", "Cancelled."),
+    "storage_updated": ("Новые данные доступа сохранены, синхронизация продолжается.",
+                        "The new access data is saved; synchronization continues."),
     "pw_changed": ("Пароль изменён.", "Password changed."),
     # folders
     "folder_added": ("Папка добавлена: {0} → {1}", "Folder added: {0} → {1}"),

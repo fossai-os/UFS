@@ -325,6 +325,13 @@ def cmd_unlock(b: Backend, a) -> None:
     print(t("unlocked"))
 
 
+def cmd_set_storage(b: Backend, a) -> None:
+    v = resolve_vault(b, a.vault)
+    st = parse_storage(a.storage) if a.storage else storage_wizard()
+    b.call("vault.set_storage", vault=v["vault"], storage=st)
+    print(t("storage_updated"))
+
+
 def cmd_forget(b: Backend, a) -> None:
     v = resolve_vault(b, a.vault)
     if not a.yes and ask(t("confirm_forget", v["name"])).lower() not in ("yes", "y", "да", "д"):
@@ -539,7 +546,7 @@ def _wait_forever() -> None:
 
 COMMANDS = {
     "status": cmd_status, "vaults": cmd_status, "create": cmd_create, "open": cmd_open,
-    "unlock": cmd_unlock, "forget": cmd_forget, "password": cmd_password, "folders": cmd_folders,
+    "unlock": cmd_unlock, "set-storage": cmd_set_storage, "forget": cmd_forget, "password": cmd_password, "folders": cmd_folders,
     "add-folder": cmd_add_folder, "connect": cmd_connect, "disconnect": cmd_disconnect,
     "pause": lambda b, a: cmd_pause(b, a, True), "resume": lambda b, a: cmd_pause(b, a, False),
     "sync": cmd_sync, "questions": cmd_questions, "answer": cmd_answer, "history": cmd_history,
@@ -590,6 +597,8 @@ def build_parser() -> argparse.ArgumentParser:
     add("open", "connect an existing storage (second computer)",
         (["--storage"], dict()), (["--recovery-phrase"], dict(action="store_true")), (["--device-name"], dict()))
     add("unlock", "enter the password of a locked storage", V, (["--recovery-phrase"], dict(action="store_true")))
+    add("set-storage", "new access data for a storage: new token or app password, moved server", VREQ,
+        (["--storage"], dict()))
     add("forget", "disconnect this computer from a storage (nothing is deleted)", VREQ,
         (["--yes", "-y"], dict(action="store_true")))
     add("password", "change the storage password", V)

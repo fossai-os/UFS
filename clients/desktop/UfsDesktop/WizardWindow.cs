@@ -76,6 +76,8 @@ public sealed class WizardWindow : Window
     private JsonObject? _storage;
     private string? _vault;
     private bool _finished;
+    /// Set when only the access data of an already connected vault is replaced.
+    private readonly string? _updateVault;
 
     private UfsHost Host => UfsHost.Instance;
 
@@ -99,6 +101,15 @@ public sealed class WizardWindow : Window
         _next.Click += async (_, _) => await Next();
         _back.Click += (_, _) => _onBack?.Invoke();
         StepMode();
+    }
+
+    /// Replaces the access data of a connected vault: a new token or app password, a moved server.
+    public WizardWindow(string vault, string vaultName) : this()
+    {
+        _updateVault = vault;
+        _create = false;
+        Title = Loc.T($"Доступ к хранилищу «{vaultName}»", $"Access to \"{vaultName}\"");
+        StepKind();
     }
 
     private async Task Next()
@@ -197,7 +208,8 @@ public sealed class WizardWindow : Window
             Loc.T("Выберите облако или сервер. Данные будут лежать там в зашифрованном виде: прочитать их без вашего пароля нельзя.",
                   "Choose a cloud or server. Data is stored there encrypted and cannot be read without your password."),
             list,
-            () => { _kind = radios.First(x => x.Item1.IsChecked == true).Item2; StepConnection(); return Task.CompletedTask; }, StepMode);
+            () => { _kind = radios.First(x => x.Item1.IsChecked == true).Item2; StepConnection(); return Task.CompletedTask; },
+            _updateVault == null ? StepMode : null);
     }
 
     // ---- 3. Connection data --------------------------------------------------------------------
@@ -318,6 +330,21 @@ public sealed class WizardWindow : Window
         _storage = BuildStorage();
         var r = (await Host.Client.CallAsync("storage.test", new JsonObject { ["storage"] = _storage.DeepClone() }))!;
         var has = (bool?)r["has_vault"] ?? false;
+        if (_updateVault != null)
+        {
+            if (!has)
+            {
+                _error.Text = Errors.Explain("no_vault", Loc.T("хранилище UFS не найдено по этому адресу", "no UFS storage at this address"));
+                return;
+            }
+            await Host.Client.CallAsync("vault.set_storage", new JsonObject { ["vault"] = _updateVault, ["storage"] = _storage.DeepClone() });
+            _finished = true;
+            await Host.Refresh();
+            await Dialogs.Info(this, Loc.T("Готово", "Done"),
+                Loc.T("Новые данные доступа сохранены, синхронизация продолжается.", "The new access data is saved; synchronization continues."));
+            Close();
+            return;
+        }
         if (_create && has)
         {
             if (await Dialogs.Confirm(this, Loc.T("Хранилище уже есть", "A storage already exists"),

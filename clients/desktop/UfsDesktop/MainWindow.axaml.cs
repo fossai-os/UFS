@@ -167,6 +167,8 @@ public partial class MainWindow : Window
                 });
             }));
         }
+        menu.Items.Add(MenuItem(Loc.T("Изменить данные доступа…", "Change access data…"),
+            () => new WizardWindow(v.Id, v.Name).ShowDialog(this)));
         menu.Items.Add(MenuItem(Loc.T("Отключить хранилище от этого компьютера…", "Remove from this computer…"), async () =>
         {
             if (await Dialogs.Confirm(this, Loc.T("Отключить хранилище?", "Remove the storage?"),

@@ -105,6 +105,19 @@ class CliTest(unittest.TestCase):
         self.assertEqual(len(names), 2, names)
         self.assertEqual(ufs_json(pc2, "questions"), [])
 
+    def test_new_access_data(self):
+        import shutil
+        store, moved, pc = self.tmp / "store", self.tmp / "moved", self.tmp / "pc"
+        store.mkdir()
+        self.assertEqual(ufs(pc, "create", "--storage", f"local:{store}", "--name", "Home")[0], 0)
+        code, out = ufs(pc, "set-storage", "Home", "--storage", f"local:{self.tmp / 'empty'}")
+        self.assertEqual(code, 3, out)
+        shutil.copytree(store, moved)
+        code, out = ufs(pc, "set-storage", "Home", "--storage", f"local:{moved}")
+        self.assertEqual(code, 0, out)
+        self.assertIn("access data is saved", out)
+        self.assertIn("moved", json.dumps(ufs_json(pc, "status")[0]["storage"]))
+
     def test_errors_are_readable(self):
         code, out = ufs(self.tmp / "pc", "folders", "Nope")
         self.assertEqual(code, 1, out)

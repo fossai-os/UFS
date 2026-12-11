@@ -98,6 +98,7 @@ ufs_shutdown(h);
 | `vault.unlock` | `{vault, password \| recovery_phrase}` | — : если ключ на этом компьютере потерян |
 | `vault.list` | — | `[{vault, name, kind, storage, open, open_error, folders, open_questions, syncing, last_sync_ms, last_report, last_error, …}]` |
 | `vault.get` | `{vault}` | один элемент из `vault.list` |
+| `vault.set_storage` | `{vault, storage}` | — : новые данные доступа (новый токен, пароль приложения, сервер переехал). Сохраняются, только если по ним открывается это же хранилище; иначе ошибка, старые остаются |
 | `vault.forget` | `{vault}` | — : отключить этот компьютер (данные в облаке не трогаются) |
 | `vault.change_password` | `{vault, new_password}` | — |
 | `vault.renew_recovery` | `{vault}` | `{recovery_phrase}`: новая фраза, старая перестаёт работать |
@@ -152,7 +153,7 @@ UFS сам не решает конфликты. Все спорные случ�
 |---|---|---|
 | `history.list` | `{vault, folder?, path?}` | `[{id, folder, path, reason, time_ms, size}]` |
 | `history.restore` | `{vault, id}` | `{path}` |
-| `history.prune` | `{vault}` | `{removed}`: удалить версии старше срока хранения |
+| `history.prune` | `{vault}` | `{removed}`: удалить версии старше срока хранения (30 дней). Фоновая синхронизация делает это сама раз в сутки |
 
 ## События
 

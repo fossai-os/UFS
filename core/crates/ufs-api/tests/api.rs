@@ -166,3 +166,43 @@ fn locked_vault_needs_password() {
     assert_eq!(call(&s2, "vault.list", json!(null))[0]["open"], false);
     s.shutdown();
 }
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dst = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dst);
+        } else {
+            std::fs::copy(e.path(), dst).unwrap();
+        }
+    }
+}
+
+#[test]
+fn new_access_data_for_a_connected_vault() {
+    let (d, f, old_store, new_store, empty) = (tmp("s"), tmp("sf"), tmp("old"), tmp("new"), tmp("empty"));
+    let s = service(&d, "PC");
+    let v = call(&s, "vault.create", json!({ "storage": { "type": "local", "path": old_store }, "name": "V", "password": "pw", "insecure_fast_kdf": true }))
+        ["vault"].as_str().unwrap().to_string();
+    call(&s, "folder.add", json!({ "vault": v, "name": "Docs", "local_path": f }));
+    std::fs::write(f.join("a.txt"), "one").unwrap();
+    call(&s, "sync.now", json!({ "vault": v }));
+
+    // A storage without this vault is refused and the old connection keeps working.
+    assert_eq!(call_err(&s, "vault.set_storage", json!({ "vault": v, "storage": { "type": "local", "path": empty } })), "no_vault");
+    assert_eq!(call(&s, "vault.get", json!({ "vault": v }))["open"], true);
+    assert_eq!(call(&s, "folder.list", json!({ "vault": v })).as_array().unwrap().len(), 1);
+
+    // The storage moved (new server address, new token): the same vault is found there.
+    copy_dir(&old_store, &new_store);
+    call(&s, "vault.set_storage", json!({ "vault": v, "storage": { "type": "local", "path": new_store } }));
+    let got = call(&s, "vault.get", json!({ "vault": v }));
+    assert_eq!(got["open"], true);
+    assert!(got["storage"].to_string().contains(&new_store.file_name().unwrap().to_string_lossy().to_string()), "{got}");
+    std::fs::write(f.join("b.txt"), "two").unwrap();
+    call(&s, "sync.now", json!({ "vault": v }));
+    assert_eq!(call(&s, "folder.list", json!({ "vault": v }))[0]["files"], 2);
+    s.shutdown();
+}
