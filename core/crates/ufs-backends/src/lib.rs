@@ -5,18 +5,24 @@
 //! [`Backend::apply`] batch is ordered so that a partially applied batch is harmless
 //! (packs first, then the journal segment, the head marker last).
 
+pub mod gdrive;
 pub mod git;
 pub mod github;
 pub mod http;
 pub mod local;
 pub mod memory;
+pub mod oauth;
 pub mod webdav;
+pub mod yandex;
 
+pub use gdrive::{GDriveBackend, GDriveConfig};
 pub use git::{GitAuth, GitBackend, GitConfig};
 pub use github::{GitHubBackend, GitHubConfig};
 pub use local::LocalFolderBackend;
 pub use memory::MemoryBackend;
+pub use oauth::OAuthToken;
 pub use webdav::{WebDavBackend, WebDavConfig, WebDavFlavor};
+pub use yandex::{YandexConfig, YandexDiskBackend};
 
 use std::time::Duration;
 
