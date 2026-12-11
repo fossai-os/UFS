@@ -5,12 +5,14 @@
 //! [`Backend::apply`] batch is ordered so that a partially applied batch is harmless
 //! (packs first, then the journal segment, the head marker last).
 
+pub mod git;
 pub mod github;
 pub mod http;
 pub mod local;
 pub mod memory;
 pub mod webdav;
 
+pub use git::{GitAuth, GitBackend, GitConfig};
 pub use github::{GitHubBackend, GitHubConfig};
 pub use local::LocalFolderBackend;
 pub use memory::MemoryBackend;
