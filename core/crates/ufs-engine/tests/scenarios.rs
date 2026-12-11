@@ -403,6 +403,80 @@ fn storage_contains_no_plaintext() {
     }
 }
 
+/// Two computers through a real storage, chosen by environment variables:
+/// UFS_TEST_WEBDAV_URL (+_USER/_PASSWORD) or UFS_TEST_GITHUB_REPO + UFS_TEST_GITHUB_TOKEN.
+#[test]
+#[ignore]
+fn live_storage_end_to_end() {
+    let tag = format!("{:08x}", rand::random::<u32>());
+    let backend: Arc<dyn Backend> = if let Ok(url) = std::env::var("UFS_TEST_WEBDAV_URL") {
+        let b = ufs_backends::WebDavBackend::new(ufs_backends::WebDavConfig {
+            url: format!("{}/ufs-e2e-{tag}", url.trim_end_matches('/')),
+            user: std::env::var("UFS_TEST_WEBDAV_USER").unwrap_or_default(),
+            password: std::env::var("UFS_TEST_WEBDAV_PASSWORD").unwrap_or_default(),
+            flavor: ufs_backends::WebDavFlavor::Generic,
+        });
+        b.ensure_root().unwrap();
+        Arc::new(b)
+    } else {
+        let repo = std::env::var("UFS_TEST_GITHUB_REPO").expect("set UFS_TEST_WEBDAV_URL or UFS_TEST_GITHUB_REPO");
+        let (owner, name) = repo.split_once('/').unwrap();
+        let mut cfg = ufs_backends::GitHubConfig::new(owner, name, &std::env::var("UFS_TEST_GITHUB_TOKEN").unwrap());
+        cfg.branch = format!("ufs-e2e-{tag}");
+        Arc::new(ufs_backends::GitHubBackend::new(cfg))
+    };
+    let base = base_dir("live");
+    let (ra, rb) = (base.join("a"), base.join("b"));
+    fs::create_dir_all(&ra).unwrap();
+    let (a, _) = Engine::create(
+        backend.clone(),
+        &base.join("da"),
+        CreateOptions { vault_name: "live".into(), password: "p".into(), device_name: "A".into(), kdf: KdfParams::TEST },
+        EngineOptions::default(),
+    )
+    .unwrap();
+    let fid = a.add_folder("Документы", Some(KnownFolder::Documents), &ra, FolderSettings::default()).unwrap();
+    let big: String = (0..400_000).map(|i| format!("{i};")).collect();
+    write(&ra.join("Отчёт.txt"), "из A");
+    write(&ra.join("data/big.csv"), &big);
+    let r = a.sync_now().unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+
+    let b = Engine::open(backend.clone(), &base.join("db"), Secret::Password("p".into()), "B", EngineOptions::default()).unwrap();
+    b.sync_now().unwrap();
+    b.connect_folder(fid, &rb, FolderSettings::default()).unwrap();
+    assert!(b.sync_now().unwrap().errors.is_empty());
+    assert_eq!(read(&rb.join("Отчёт.txt")), "из A");
+    assert_eq!(read(&rb.join("data/big.csv")), big);
+
+    write(&rb.join("Отчёт.txt"), "правка B");
+    b.sync_now().unwrap();
+    assert!(a.remote_changed().unwrap());
+    a.sync_now().unwrap();
+    assert_eq!(read(&ra.join("Отчёт.txt")), "правка B");
+
+    write(&ra.join("Отчёт.txt"), "A снова");
+    write(&rb.join("Отчёт.txt"), "B снова, длиннее");
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    let qs = b.engine_questions();
+    assert_eq!(qs.len(), 1);
+    b.answer(qs[0].id, "keep_both", false).unwrap();
+    a.sync_now().unwrap();
+    a.sync_now().unwrap();
+    assert_eq!(read(&ra.join("Отчёт.txt")), "B снова, длиннее");
+    assert_eq!(fs::read_dir(&ra).unwrap().count(), 3, "original, copy and data/");
+}
+
+trait Q {
+    fn engine_questions(&self) -> Vec<ufs_engine::Question>;
+}
+impl Q for Engine {
+    fn engine_questions(&self) -> Vec<ufs_engine::Question> {
+        self.questions().unwrap()
+    }
+}
+
 #[test]
 fn local_folder_backend_works_end_to_end() {
     let base = base_dir("localvault");
