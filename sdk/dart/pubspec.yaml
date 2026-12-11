@@ -1,0 +1,13 @@
+name: ufs_sync
+description: UFS (Unattended File Sync) for Dart and Flutter — encrypted folder synchronization through GitHub, GitLab, WebDAV, Yandex Disk, Google Drive, SVN.
+version: 0.1.0
+repository: https://github.com/anomal3/UFS
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  ffi: ^2.1.0
+
+dev_dependencies:
+  test: ^1.25.0

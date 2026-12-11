@@ -22,6 +22,9 @@ pub type UfsCallback = Option<unsafe extern "C" fn(user_data: *mut c_void, json:
 
 pub struct UfsHandle {
     svc: Service,
+    /// `callback_owns_strings`: callbacks receive heap strings and must free them with `ufs_free`
+    /// (for runtimes that handle callbacks asynchronously, e.g. Dart `NativeCallable.listener`).
+    owned: bool,
 }
 
 std::thread_local! {
@@ -46,10 +49,14 @@ unsafe fn from_c<'a>(s: *const c_char) -> Result<&'a str, String> {
     unsafe { CStr::from_ptr(s) }.to_str().map_err(|_| "string is not valid UTF-8".to_string())
 }
 
-fn invoke(cb: UfsCallback, user: UserPtr, json: &str) {
+fn invoke(cb: UfsCallback, user: UserPtr, json: &str, owned: bool) {
     if let Some(f) = cb {
         if let Ok(c) = CString::new(json.replace('\0', "\\u0000")) {
-            unsafe { f(user.0, c.as_ptr()) };
+            if owned {
+                unsafe { f(user.0, c.into_raw()) };
+            } else {
+                unsafe { f(user.0, c.as_ptr()) };
+            }
         }
     }
 }
@@ -74,21 +81,23 @@ pub extern "C" fn ufs_version() -> *const c_char {
 pub unsafe extern "C" fn ufs_init(config_json: *const c_char, on_event: UfsCallback, user_data: *mut c_void) -> *mut UfsHandle {
     let user = UserPtr(user_data);
     let r = catch_unwind(AssertUnwindSafe(|| -> Result<*mut UfsHandle, String> {
-        let cfg: ServiceConfig = if config_json.is_null() {
-            ServiceConfig::default()
+        let raw: serde_json::Value = if config_json.is_null() {
+            serde_json::json!({})
         } else {
             let s = unsafe { from_c(config_json) }?;
-            if s.trim().is_empty() { ServiceConfig::default() } else { serde_json::from_str(s).map_err(|e| format!("invalid config: {e}"))? }
+            if s.trim().is_empty() { serde_json::json!({}) } else { serde_json::from_str(s).map_err(|e| format!("invalid config: {e}"))? }
         };
+        let owned = raw.get("callback_owns_strings").and_then(|v| v.as_bool()).unwrap_or(false);
+        let cfg: ServiceConfig = serde_json::from_value(raw).map_err(|e| format!("invalid config: {e}"))?;
         let svc = Service::start(cfg).map_err(|e| e.to_string())?;
         if on_event.is_some() {
             svc.set_event_sink(Some(Arc::new(move |e: &ufs_api::Event| {
                 if let Ok(j) = serde_json::to_string(e) {
-                    invoke(on_event, user, &j);
+                    invoke(on_event, user, &j, owned);
                 }
             })));
         }
-        Ok(Box::into_raw(Box::new(UfsHandle { svc })))
+        Ok(Box::into_raw(Box::new(UfsHandle { svc, owned })))
     }));
     let r = r.unwrap_or_else(|_| Err("internal error while starting".into()));
     match r {
@@ -135,31 +144,32 @@ pub unsafe extern "C" fn ufs_call(h: *mut UfsHandle, request_json: *const c_char
 pub unsafe extern "C" fn ufs_call_async(h: *mut UfsHandle, request_json: *const c_char, on_done: UfsCallback, user_data: *mut c_void) {
     let user = UserPtr(user_data);
     if h.is_null() {
-        invoke(on_done, user, &error_response("ufs_call_async: handle is NULL"));
+        invoke(on_done, user, &error_response("ufs_call_async: handle is NULL"), false);
         return;
     }
     let svc = unsafe { (*h).svc.clone() };
+    let owned = unsafe { (*h).owned };
     let req = match unsafe { from_c(request_json) } {
         Ok(r) => r.to_string(),
         Err(e) => {
-            invoke(on_done, user, &error_response(&e));
+            invoke(on_done, user, &error_response(&e), owned);
             return;
         }
     };
     let spawned = std::thread::Builder::new().name("ufs-call".into()).spawn(move || {
         let user = user;
         let out = catch_unwind(AssertUnwindSafe(|| svc.call_json(&req))).unwrap_or_else(|_| error_response("internal error"));
-        invoke(on_done, user, &out);
+        invoke(on_done, user, &out, owned);
     });
     if spawned.is_err() {
-        invoke(on_done, user, &error_response("cannot start a thread"));
+        invoke(on_done, user, &error_response("cannot start a thread"), owned);
     }
 }
 
 /// Frees a string returned by UFS. NULL is ignored.
 ///
 /// # Safety
-/// `s` must come from [`ufs_call`] or [`ufs_last_error`] and not be freed twice.
+/// `s` must come from [`ufs_call`], [`ufs_last_error`] or an owned callback string, and not be freed twice.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ufs_free(s: *mut c_char) {
     if !s.is_null() {

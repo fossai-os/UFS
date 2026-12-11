@@ -30,7 +30,9 @@ const char *ufs_version(void);
 /*
  * Starts UFS. config_json may be NULL or "{}" for defaults, e.g.
  *   {"data_dir": "D:/UFS-data", "secret_store": "os" | "file", "device_name": "Office PC",
- *    "lang": "ru" | "en", "start_sync": true}
+ *    "lang": "ru" | "en", "start_sync": true, "callback_owns_strings": false}
+ * With "callback_owns_strings": true every string passed to on_event / on_done belongs to the
+ * receiver and must be freed with ufs_free() (for runtimes that run callbacks asynchronously).
  * on_event may be NULL. Returns NULL on failure: see ufs_last_error().
  */
 ufs_handle *ufs_init(const char *config_json, ufs_callback on_event, void *user_data);

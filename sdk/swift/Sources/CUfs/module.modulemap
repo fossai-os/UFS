@@ -1,0 +1,5 @@
+module CUfs [system] {
+    header "shim.h"
+    link "ufs"
+    export *
+}

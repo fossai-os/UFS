@@ -1,0 +1,22 @@
+{
+  "name": "ufs-sync",
+  "version": "0.1.0",
+  "description": "UFS (Unattended File Sync) for Node.js: encrypted folder synchronization through GitHub, GitLab, WebDAV, Yandex Disk, Google Drive, SVN",
+  "license": "MIT OR Apache-2.0",
+  "author": "Roman <anomal3@yandex.ru>",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist", "native"],
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test test/"
+  },
+  "dependencies": {
+    "koffi": "^2.9.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/node": "^22.0.0"
+  }
+}
