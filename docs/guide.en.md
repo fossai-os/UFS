@@ -68,9 +68,12 @@ The app lives in the notification area (next to the clock). The icon shows the s
 | with a pause sign | synchronization is paused |
 | red | an error (for example, no internet) — UFS retries by itself |
 
-> Installers will come with the first release on the
-> [Releases](https://github.com/fossai-os/UFS/releases) page. Until then you can build the app
-> yourself — see [examples/desktop](../examples/desktop/README.md).
+**Download for Windows:** `UFS-0.1.0-windows-x64-Setup.exe` from the
+[Releases](https://github.com/fossai-os/UFS/releases) page. It installs for the current user, no
+admin rights needed, and offers new versions by itself. If Windows SmartScreen warns about an
+unknown publisher (the program is not code-signed yet), choose "More info" → "Run anyway". Without
+installing: `UFS-…-Portable.zip`. On macOS and Linux build it yourself for now — see
+[examples/desktop](../examples/desktop/README.md).
 
 To start UFS automatically, enable "Start UFS when I sign in" in the settings. Closing the window
 does not stop synchronization — to quit completely, use the icon menu.
