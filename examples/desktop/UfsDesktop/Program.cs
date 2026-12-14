@@ -10,6 +10,8 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // Installer and update hooks (Velopack): must run before anything else.
+        Velopack.VelopackApp.Build().Run();
         StartHidden = args.Contains("--tray");
         // One copy per user: a second copy would find the vaults locked.
         using var single = new Mutex(true, "Local\\UFS-Desktop-" + Environment.UserName, out var first);

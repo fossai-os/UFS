@@ -46,6 +46,8 @@ public partial class App : Application
             SingleInstance.Listen(() => Dispatcher.UIThread.Post(ShowMain));
             if (!Program.StartHidden) ShowMain();
             if (host.Client.Vaults().Count == 0) ShowWizard();
+            // new versions from the GitHub releases (installed copies only)
+            DispatcherTimer.RunOnce(() => _ = Updates.CheckAsync(MainForDialogs, manual: false), TimeSpan.FromSeconds(10));
         }
         base.OnFrameworkInitializationCompleted();
     }
@@ -60,6 +62,7 @@ public partial class App : Application
         menu.Add(Item(Loc.T("Вопросы…", "Questions…"), ShowQuestions));
         _pauseItem = Item("", () => _ = UfsHost.Instance.SetPaused(!UfsHost.Instance.Paused));
         menu.Add(_pauseItem);
+        menu.Add(Item(Loc.T("Проверить обновления…", "Check for updates…"), () => _ = Updates.CheckAsync(MainForDialogs, manual: true)));
         menu.Add(new NativeMenuItemSeparator());
         menu.Add(Item(Loc.T("Выход", "Quit"), Quit));
         _tray = new TrayIcon { Menu = menu, Icon = Icon("tray-idle"), ToolTipText = "UFS", IsVisible = true };
@@ -110,6 +113,21 @@ public partial class App : Application
         var w = new WizardWindow();
         if (_main is { IsVisible: true }) w.ShowDialog(_main);
         else w.Show();
+    }
+
+    /// <summary>Owner for update dialogs: the main window, shown if it was in the tray.</summary>
+    private Window MainForDialogs()
+    {
+        ShowMain();
+        return _main!;
+    }
+
+    /// <summary>Stops UFS before an update restarts the program (releases the storages).</summary>
+    public static void PrepareForRestart()
+    {
+        Quitting = true;
+        if (Current2._tray != null) Current2._tray.IsVisible = false;
+        UfsHost.Instance.Stop();
     }
 
     public void Quit()
